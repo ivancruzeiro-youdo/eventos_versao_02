@@ -94,7 +94,8 @@ async function resolveLinkOccurrence(link: any) {
   // "aberta" aqui, então o link pula direto pra próxima de verdade disponível da série, em vez
   // de mostrar uma data que o POST logo abaixo recusaria de qualquer forma.
   const next = await prisma.event.findFirst({
-    where: { degustacao: { seriesId: anchor.seriesId }, startAt: { gte: new Date(Date.now() + ENROLLMENT_CUTOFF_MS) } },
+    // Ocorrência cancelada não é oferecida: o link pula pra próxima da série que ainda vai acontecer.
+    where: { degustacao: { seriesId: anchor.seriesId }, status: { not: 'cancelled' }, startAt: { gte: new Date(Date.now() + ENROLLMENT_CUTOFF_MS) } },
     include: OCCURRENCE_INCLUDE,
     orderBy: { startAt: 'asc' },
   });
@@ -444,6 +445,7 @@ export async function degustacaoRoutes(app: FastifyInstance) {
     const events = await prisma.event.findMany({
       where: {
         degustacao: { is: { visibility: 'publico', productId: { not: null } } },
+        status: { not: 'cancelled' },
         startAt: { gte: new Date() },
       },
       include: {
@@ -679,12 +681,15 @@ export async function degustacaoRoutes(app: FastifyInstance) {
     const menuChoices = [...fromChoices, ...fromAnswers];
 
     const startAt: Date | null = (event as any).startAt;
-    const enrollmentClosed = !link.enrolledEventId && !!startAt && startAt.getTime() - Date.now() < ENROLLMENT_CUTOFF_MS;
+    // Série inteira cancelada/sem data futura: o link cai na âncora, que pode estar cancelada.
+    const eventCancelled = (event as any).status === 'cancelled';
+    const enrollmentClosed = !link.enrolledEventId && (eventCancelled || (!!startAt && startAt.getTime() - Date.now() < ENROLLMENT_CUTOFF_MS));
 
     return {
       success: true,
       confirmed: !!link.enrolledEventId,
       enrollmentClosed,
+      eventCancelled,
       contato: { nome: link.nome, telefone: link.telefone, email: link.email },
       degustacao: { maxGuests: link.degustacao.maxGuests, menu: link.degustacao.product?.name ?? null },
       menuChoices,
@@ -717,6 +722,9 @@ export async function degustacaoRoutes(app: FastifyInstance) {
 
     const event = await resolveLinkOccurrence(link);
     if (!event) return reply.status(404).send({ error: 'Ocorrência não encontrada.' });
+    if ((event as any).status === 'cancelled') {
+      return reply.status(409).send({ error: 'Esta degustação foi cancelada. Entre em contato com quem enviou o convite pra saber da próxima.' });
+    }
     const startAt: Date | null = (event as any).startAt;
     if (startAt) {
       const msUntilStart = startAt.getTime() - Date.now();

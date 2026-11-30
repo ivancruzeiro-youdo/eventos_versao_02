@@ -8,6 +8,7 @@ import { CheckCircle, Calendar, MapPin, Wine, Plus, X } from 'lucide-react';
 interface LinkData {
   confirmed: boolean;
   enrollmentClosed: boolean;
+  eventCancelled?: boolean;
   contato: { nome: string; telefone: string | null; email: string | null };
   degustacao: { maxGuests: number; menu: string | null };
   menuChoices: { label: string; chosen: string[] }[];
@@ -140,6 +141,11 @@ export default function DegustacaoLinkPage() {
         ) : isPast ? (
           <div className="text-center">
             <p className="text-muted-foreground">Essa data já passou e não há mais ocorrências futuras agendadas.</p>
+            <p className="text-sm text-muted-foreground mt-2">Entre em contato com quem enviou o convite pra saber da próxima.</p>
+          </div>
+        ) : !confirmed && data.eventCancelled ? (
+          <div className="text-center">
+            <p className="text-muted-foreground">Esta degustação foi cancelada.</p>
             <p className="text-sm text-muted-foreground mt-2">Entre em contato com quem enviou o convite pra saber da próxima.</p>
           </div>
         ) : enrollmentClosed ? (
