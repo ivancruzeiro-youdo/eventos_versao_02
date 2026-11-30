@@ -62,3 +62,45 @@ export async function findRemovableVenueLinks(db: any, eventId: string, orphanPa
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Endereço e regras por espaço usadas nas vagas automáticas (Louça, Responsável de salão)
+// ---------------------------------------------------------------------------------------------
+
+/** Chave estável do endereço de um espaço: rua + número, sem acento/pontuação/caixa. Os cadastros
+ *  escrevem o mesmo endereço de jeitos diferentes ("Rua Piquiri 390 - Curitiba/PR" no Lounge 1/2,
+ *  "Rua Piquiri, 390" no Rooftop) — todos viram "rua piquiri 390". Sem número, usa o texto todo. */
+export function addressKey(address: string | null | undefined): string {
+  const norm = (address ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!norm) return 'sem-endereco';
+  const m = norm.match(/^(.*?)\s(\d+)\b/);
+  return m ? `${m[1].trim()} ${m[2]}` : norm;
+}
+
+/** Lounge 3 (padrão 123 na Userp) fica em outro endereço e tem regras próprias. */
+export const LOUNGE3_PADRAO = '123';
+export const isLounge3 = (v: { externalId?: string | null; name?: string | null }) =>
+  v.externalId === LOUNGE3_PADRAO || /^lounge\s*3$/i.test((v.name ?? '').trim());
+
+/** O evento acontece SOMENTE no Lounge 3 (todos os espaços vinculados são o Lounge 3)? Evento sem
+ *  espaço ou com algum outro espaço junto não conta. */
+export async function eventIsOnlyLounge3(db: any, eventId: string): Promise<boolean> {
+  const links = await db.eventVenue.findMany({ where: { eventId }, select: { venue: { select: { name: true, externalId: true } } } });
+  return links.length > 0 && links.every((l: any) => isLounge3(l.venue ?? {}));
+}
+
+/** Endereço (chave) a que um evento pertence pra contar a Louça. Evento em espaços de endereços
+ *  diferentes vai pro endereço com mais espaços; empate → ordem alfabética do nome do espaço. */
+export async function eventAddressKey(db: any, eventId: string): Promise<string> {
+  const links = await db.eventVenue.findMany({ where: { eventId }, select: { venue: { select: { name: true, address: true } } } });
+  if (links.length === 0) return 'sem-endereco';
+  const byKey = new Map<string, { n: number; first: string }>();
+  for (const l of links) {
+    const k = addressKey(l.venue?.address);
+    const name = l.venue?.name ?? '';
+    const cur = byKey.get(k);
+    byKey.set(k, { n: (cur?.n ?? 0) + 1, first: cur && cur.first < name ? cur.first : name });
+  }
+  return [...byKey.entries()].sort((a, b) => b[1].n - a[1].n || a[1].first.localeCompare(b[1].first))[0][0];
+}

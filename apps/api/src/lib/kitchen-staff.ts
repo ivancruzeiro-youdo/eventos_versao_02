@@ -2,20 +2,24 @@
 // obra no sync do UERP. Regra:
 //  - pessoas de A&B = maior quantidade entre os itens de A&B medidos em "Pessoa" (mesma conta do
 //    limite de check-in e do encerramento);
-//  - faixa pelo TOTAL do dia (soma dos eventos do mesmo dia em São Paulo): até 50 pessoas = 1,
-//    acima de 50 = 2, acima de 150 = 3. Primeiro evento do dia → setup básico; se já existem
-//    outros eventos (e vagas de Louça) no dia, só cria o que falta pra chegar na faixa do total;
+//  - faixa pelo TOTAL do dia (soma dos eventos do mesmo dia em São Paulo E DO MESMO ENDEREÇO —
+//    Lounge 1 + Lounge 2 + Rooftop são o mesmo endereço e somam juntos; o Lounge 3 é outro endereço
+//    e é calculado à parte): até 80 pessoas = 1, acima de 80 = 2. Primeiro evento do dia no
+//    endereço → setup básico; se já existem outros eventos (e vagas de Louça) no dia naquele
+//    endereço, só cria o que falta pra chegar na faixa do total — nunca passa do necessário;
 //  - turno de 8h terminando no fim do evento (ex.: fim 23/10 02h → 22/10 18h até 23/10 02h).
 // Nunca reduz nem apaga vaga existente — o operador pode ter ajustado à mão.
+import { eventAddressKey } from './event-venues.js';
+
 export const LOUCA_SERVICE_NAME = 'Louça';
 export const LOUCA_SHIFT_HOURS = 8;
 const TZ = 'America/Sao_Paulo';
 
+export const LOUCA_SPLIT_PEOPLE = 80;
+
 export function loucaNeeded(people: number): number {
   if (!(people > 0)) return 0;
-  if (people > 150) return 3;
-  if (people > 50) return 2;
-  return 1;
+  return people > LOUCA_SPLIT_PEOPLE ? 2 : 1;
 }
 
 const spDate = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
@@ -47,8 +51,10 @@ export async function ensureKitchenStaff(db: any, eventId: string): Promise<Kitc
   const thisPeople = await abPeople(db, eventId);
   if (thisPeople <= 0) return { action: 'skipped', reason: 'sem A&B por pessoa' };
 
-  // Eventos do mesmo dia (fuso de SP). Janela larga no banco, filtro exato pela data local.
+  // Eventos do mesmo dia (fuso de SP) E do mesmo endereço. Janela larga no banco, filtro exato pela
+  // data local; o endereço vem dos espaços do evento (Lounge 3 é outro endereço que L1/L2/Rooftop).
   const day = spDate(new Date(event.startAt));
+  const myAddress = await eventAddressKey(db, eventId);
   const around = await db.event.findMany({
     where: {
       status: { notIn: ['cancelled', 'encerrado'] },
@@ -57,7 +63,12 @@ export async function ensureKitchenStaff(db: any, eventId: string): Promise<Kitc
     },
     select: { id: true, startAt: true },
   });
-  const sameDay = around.filter((e: any) => e.startAt && spDate(new Date(e.startAt)) === day);
+  const sameDay: any[] = [];
+  for (const e of around) {
+    if (!e.startAt || spDate(new Date(e.startAt)) !== day) continue;
+    if (e.id !== eventId && (await eventAddressKey(db, e.id)) !== myAddress) continue;
+    sameDay.push(e);
+  }
   if (!sameDay.some((e: any) => e.id === eventId)) sameDay.push({ id: eventId, startAt: event.startAt });
 
   let totalPeople = 0;
@@ -88,7 +99,7 @@ export async function ensureKitchenStaff(db: any, eventId: string): Promise<Kitc
   await db.eventComment.create({
     data: {
       eventId, userId: null, isSystem: true,
-      content: `Mão de obra automática — Louça: ${missing} vaga(s) ${mine ? 'adicionada(s)' : 'criada(s)'} (${totalPeople} pessoas de A&B no dia${sameDay.length > 1 ? `, ${sameDay.length} eventos` : ''} → ${needed} no total, ${existing} já existiam). Turno de ${LOUCA_SHIFT_HOURS}h terminando no fim do evento.`,
+      content: `Mão de obra automática — Louça: ${missing} vaga(s) ${mine ? 'adicionada(s)' : 'criada(s)'} (${totalPeople} pessoas de A&B no dia neste endereço${sameDay.length > 1 ? `, ${sameDay.length} eventos` : ''} → ${needed} no total, ${existing} já existiam). Turno de ${LOUCA_SHIFT_HOURS}h terminando no fim do evento.`,
     },
   });
   return { action: mine ? 'increased' : 'created', needed, existing, added: missing };

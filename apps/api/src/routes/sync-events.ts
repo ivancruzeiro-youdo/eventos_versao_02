@@ -9,7 +9,7 @@ import { publishKitchenEvent } from '../lib/kitchen-events.js';
 import { collectSimulationEmails, lookupSimulations, type UserpSimulation } from '../lib/userp-simulations.js';
 import { archiveContract, restoreContractArchive, type RemovalReason } from '../lib/contract-archive.js';
 import { cancelEventVagas, restoreEventVagas } from '../lib/event-vagas.js';
-import { padraoIdsOf, findRemovableVenueLinks } from '../lib/event-venues.js';
+import { padraoIdsOf, findRemovableVenueLinks, eventIsOnlyLounge3 } from '../lib/event-venues.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -315,15 +315,27 @@ function isHourlyUnit(unit: string | null | undefined): boolean {
   return !!unit && /hora/i.test(unit);
 }
 
+// Soma, no banco, a quantidade (cabeça) de TODOS os itens de equipe do evento cujo produto está
+// ligado a este cargo — usada onde o sync só tem um item na mão (reimportação de item retirado).
+async function staffQtyFromEvent(eventId: string, serviceId: string): Promise<number> {
+  const rows = await (prisma as any).eventItem.findMany({
+    where: { eventId, category: 'staff', quantity: { gt: 0 }, product: { services: { some: { serviceId } } } },
+    select: { quantity: true, unit: true },
+  });
+  return rows.filter((r: any) => !isHourlyUnit(r.unit)).reduce((n: number, r: any) => n + Number(r.quantity), 0);
+}
+
 // Business rule: contracted Garçom/Bartender headcount is automatically split across
 // specialized roles instead of a single flat service. Responsável roles are always
 // guaranteed (never dropped for small contracts, per business decision); Garçom/Montador
 // takes 40% of the total (rounded up, minimum 2) from whatever's left after the
 // Responsável de Salão seat, and the remainder stays as base Garçom.
+// `noSalaoResponsavel`: evento só no Lounge 3 não leva o Responsável de salão (ver eventIsOnlyLounge3).
 async function resolveStaffAllocations(
   svc: { id: string; name: string },
   qty: number,
-  unit?: string | null
+  unit?: string | null,
+  opts: { noSalaoResponsavel?: boolean } = {}
 ): Promise<{ serviceId: string; maxSlots: number; durationHours?: number }[]> {
   // Serviço contratado por hora não é headcount — vira 1 vaga com a duração contratada, e não
   // passa pelo split de Garçom/Bartender (que é puramente sobre número de pessoas).
@@ -342,12 +354,12 @@ async function resolveStaffAllocations(
       return [{ serviceId: svc.id, maxSlots: total }]; // roles not configured — fall back to flat
     }
 
-    const responsavelCount = 1; // always guaranteed
+    const responsavelCount = opts.noSalaoResponsavel ? 0 : 1; // always guaranteed — exceto no Lounge 3
     const remaining = total - responsavelCount;
     const montadorCount = Math.max(Math.min(remaining, Math.max(Math.ceil(total * 0.4), 2)), 0);
     const baseCount = Math.max(remaining - montadorCount, 0);
 
-    const out: { serviceId: string; maxSlots: number }[] = [{ serviceId: responsavelSvc.id, maxSlots: responsavelCount }];
+    const out: { serviceId: string; maxSlots: number }[] = responsavelCount > 0 ? [{ serviceId: responsavelSvc.id, maxSlots: responsavelCount }] : [];
     if (montadorCount > 0) out.push({ serviceId: montadorSvc.id, maxSlots: montadorCount });
     if (baseCount > 0) out.push({ serviceId: svc.id, maxSlots: baseCount });
     return out;
@@ -1001,6 +1013,17 @@ export async function syncEventsRoutes(app: FastifyInstance) {
 
       const resolvedItems = groupDuplicates ? (collapseItemsSnapshot(items as any) as unknown as PreviewEventItem[]) : items;
 
+      // Vagas de equipe: o cargo é único por evento, então produtos DIFERENTES ligados ao mesmo cargo
+      // (ex.: Limpeza + Limpeza durante evento → Aux Limpeza; Assessoria + Serviços extras) têm que
+      // SOMAR. Antes cada item sobrescrevia a quantidade do anterior e valia só o último processado.
+      // Só entra quantidade de cabeça (> 0, unidade que não é "Hora"); o resto segue como era.
+      const staffQtyByService = new Map<string, number>();
+      for (const it of resolvedItems) {
+        if (it.category !== 'staff' || isHourlyUnit(it.unit) || !(it.qty > 0)) continue;
+        for (const s of it.staffServices) staffQtyByService.set(s.id, (staffQtyByService.get(s.id) ?? 0) + it.qty);
+      }
+      const noSalaoResponsavel = await eventIsOnlyLounge3(prisma, eventId);
+
       for (const item of resolvedItems) {
         const itemContractId = item.sourceContractExternalId || primaryContractId;
 
@@ -1102,7 +1125,8 @@ export async function syncEventsRoutes(app: FastifyInstance) {
           const eventStartAt: Date = eventRecord?.startAt ?? new Date(`${startDate}T12:00:00`);
           const eventEndBase: Date = eventRecord?.teardownAt ?? eventStartAt;
           for (const svc of item.staffServices) {
-            const allocations = await resolveStaffAllocations(svc, item.qty, item.unit);
+            const qtyForService = isHourlyUnit(item.unit) ? item.qty : (staffQtyByService.get(svc.id) ?? item.qty);
+            const allocations = await resolveStaffAllocations(svc, qtyForService, item.unit, { noSalaoResponsavel });
             for (const alloc of allocations) {
               const existingSvc = await (prisma as any).eventService.findFirst({ where: { eventId, serviceId: alloc.serviceId } });
               if (existingSvc) {
@@ -1539,8 +1563,12 @@ export async function syncEventsRoutes(app: FastifyInstance) {
             }));
             const eventStartAt: Date = eventRecord?.startAt ?? new Date(`${startDate}T12:00:00`);
             const eventEndBase: Date = eventRecord?.teardownAt ?? eventStartAt;
+            const noSalaoResponsavel = await eventIsOnlyLounge3(prisma, eventId);
             for (const svc of staffServices) {
-              const allocations = await resolveStaffAllocations(svc, qty, p.details?.unity || null);
+              // Soma com os outros produtos do evento ligados ao mesmo cargo (ver staffQtyFromEvent)
+              const unityName = p.details?.unity || null;
+              const qtyForService = isHourlyUnit(unityName) ? qty : ((await staffQtyFromEvent(eventId, svc.id)) || qty);
+              const allocations = await resolveStaffAllocations(svc, qtyForService, unityName, { noSalaoResponsavel });
               for (const alloc of allocations) {
                 const existingSvc = await (prisma as any).eventService.findFirst({ where: { eventId, serviceId: alloc.serviceId } });
                 if (existingSvc) {
