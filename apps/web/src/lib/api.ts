@@ -197,4 +197,6 @@ export const npsOrgApi = {
   get: (token: string) => fetchApi(`/api/v2/nps-org/${token}`),
   submit: (token: string, data: any) =>
     fetchApi(`/api/v2/nps-org/${token}`, { method: 'POST', body: JSON.stringify(data) }),
+  respondCharges: (token: string, data: { respondentName?: string; responses: { key: string; status: 'accepted' | 'contested'; note?: string }[] }) =>
+    fetchApi(`/api/v2/nps-org/${token}/charges`, { method: 'POST', body: JSON.stringify(data) }),
 };

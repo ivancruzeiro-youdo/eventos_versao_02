@@ -7,6 +7,7 @@ import { EventStatus } from '@youdo/db';
 import { applyVenueActivityTemplates } from '../lib/venue-activity-templates.js';
 import { registrarCheckinsUserp } from '../services/userp-checkin.js';
 import { cancelEventVagas } from '../lib/event-vagas.js';
+import { chargeLines, summarizeChargeResponses } from '../lib/closure-charges.js';
 
 // Nome de quem fez a alteração manual (o JWT só traz id/e-mail).
 async function manualEditorName(request: any): Promise<string | null> {
@@ -236,6 +237,7 @@ export async function eventRoutes(app: FastifyInstance) {
           orderBy: { createdAt: 'asc' },
         },
         npsOrganizador: { select: { submittedAt: true } },
+        closure: { select: { abExcessQty: true, abExcessUnitValue: true, charges: { orderBy: { createdAt: 'asc' } }, chargeResponses: { orderBy: { respondedAt: 'asc' } } } },
         degustacao: { include: { links: { orderBy: { createdAt: 'desc' }, include: { guests: { select: { id: true, status: true, checkedInAt: true } } } } } },
       },
     });
@@ -249,7 +251,15 @@ export async function eventRoutes(app: FastifyInstance) {
       return reply.status(403).send({ error: 'Access denied' });
     }
 
-    return { success: true, event };
+    // Cobranças lançadas no encerramento + resposta do cliente (aceitou/contestou) — só o necessário
+    // pro painel do evento; o detalhamento completo fica no relatório de encerramento.
+    const { closure, ...eventRest } = event as any;
+    const lines = closure ? chargeLines(closure) : [];
+    const chargeBilling = closure && lines.length
+      ? { lines, responses: closure.chargeResponses, ...summarizeChargeResponses(lines, closure.chargeResponses) }
+      : null;
+
+    return { success: true, event: { ...eventRest, chargeBilling } };
   });
 
   // Update event

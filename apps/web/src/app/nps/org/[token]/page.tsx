@@ -3,7 +3,20 @@
 import { useEffect, useState, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import { npsOrgApi } from '@/lib/api';
-import { CheckCircle, Upload, X, Star } from 'lucide-react';
+import { CheckCircle, Upload, X, Star, Receipt, ThumbsUp, Flag } from 'lucide-react';
+
+interface BillingLine { key: string; description: string; quantity: number; unitValue: number; amount: number }
+interface Billing {
+  lines: BillingLine[];
+  total: number;
+  observation: string | null;
+  responded: boolean;
+  responses: { key: string; status: 'accepted' | 'contested'; note: string | null }[];
+}
+
+function fmtBrl(v: number): string {
+  return v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 
 const SCORE_LABELS: Record<number, string> = {
   0: 'Péssimo', 1: 'Muito ruim', 2: 'Ruim', 3: 'Abaixo do esperado', 4: 'Insatisfatório',
@@ -45,6 +58,13 @@ export default function NpsOrgPage() {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
 
+  // Cobranças lançadas automaticamente no encerramento — aparecem depois da nota, pro cliente
+  // aceitar ou contestar cada uma.
+  const [billing, setBilling] = useState<Billing | null>(null);
+  const [decisions, setDecisions] = useState<Record<string, { status: 'accepted' | 'contested'; note: string }>>({});
+  const [chargesSubmitting, setChargesSubmitting] = useState(false);
+  const [chargesError, setChargesError] = useState('');
+
   useEffect(() => {
     load();
   }, [token]);
@@ -55,6 +75,7 @@ export default function NpsOrgPage() {
       setEvent(res.event);
       setGoogleReviewVenues(res.googleReviewVenues || []);
       setAlreadySubmitted(res.alreadySubmitted);
+      setBilling(res.billing || null);
       if (res.score !== null && res.score !== undefined) setExistingScore(res.score);
     } catch {
       setNotFound(true);
@@ -93,17 +114,56 @@ export default function NpsOrgPage() {
     setError('');
     setSubmitting(true);
     try {
-      await npsOrgApi.submit(token, {
+      const res = await npsOrgApi.submit(token, {
         score: selectedScore,
         comentario: comentario || undefined,
         respondenteName: respondenteName || undefined,
         imagemBase64: imageBase64 || undefined,
       });
+      setBilling(res.billing || null);
       setSubmitted(true);
     } catch (err: any) {
       setError(err.message || 'Erro ao enviar pesquisa');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  function setDecision(key: string, status: 'accepted' | 'contested') {
+    setDecisions(prev => ({ ...prev, [key]: { status, note: prev[key]?.note ?? '' } }));
+  }
+
+  function setNote(key: string, note: string) {
+    setDecisions(prev => ({ ...prev, [key]: { status: 'contested', note } }));
+  }
+
+  function acceptAll() {
+    if (!billing) return;
+    setDecisions(Object.fromEntries(billing.lines.map(l => [l.key, { status: 'accepted' as const, note: '' }])));
+  }
+
+  async function submitCharges() {
+    if (!billing) return;
+    setChargesError('');
+    for (const l of billing.lines) {
+      const d = decisions[l.key];
+      if (!d) { setChargesError('Escolha aceitar ou contestar em todas as cobranças.'); return; }
+      if (d.status === 'contested' && d.note.trim().length < 5) {
+        setChargesError('Explique o motivo de cada cobrança contestada (mínimo 5 caracteres).');
+        return;
+      }
+    }
+    setChargesSubmitting(true);
+    try {
+      const res = await npsOrgApi.respondCharges(token, {
+        respondentName: respondenteName || undefined,
+        responses: billing.lines.map(l => ({ key: l.key, status: decisions[l.key].status, note: decisions[l.key].note.trim() || undefined })),
+      });
+      setBilling(res.billing);
+    } catch (err: any) {
+      setChargesError(err.message || 'Erro ao enviar resposta');
+    } finally {
+      setChargesSubmitting(false);
     }
   }
 
@@ -133,7 +193,7 @@ export default function NpsOrgPage() {
 
     return (
       <div className="min-h-screen flex items-center justify-center bg-background p-4">
-        <div className="text-center max-w-sm w-full">
+        <div className={`text-center w-full ${billing && billing.lines.length > 0 ? 'max-w-lg' : 'max-w-sm'}`}>
           <CheckCircle className="text-green-500 mx-auto mb-4" size={56} />
           <h1 className="text-2xl font-bold mb-2">Obrigado!</h1>
           <p className="text-muted-foreground">
@@ -144,6 +204,100 @@ export default function NpsOrgPage() {
           {finalScore !== null && (
             <div className="mt-4 text-4xl font-bold">
               {finalScore >= 9 ? '🌟' : finalScore >= 7 ? '👍' : '🙏'}
+            </div>
+          )}
+
+          {billing && billing.lines.length > 0 && (
+            <div className="mt-8 bg-card border rounded-2xl p-5 text-left">
+              <div className="flex items-center gap-2 mb-1">
+                <Receipt size={18} className="text-orange-500" />
+                <h2 className="font-semibold">Cobranças do evento</h2>
+              </div>
+              <p className="text-xs text-muted-foreground mb-4">
+                {billing.responded
+                  ? 'Obrigado! Sua resposta sobre as cobranças foi registrada. Nossa equipe vai analisar qualquer contestação e retornar.'
+                  : 'Estas cobranças foram lançadas automaticamente no encerramento do evento. Confira e aceite ou conteste cada uma.'}
+              </p>
+
+              <div className="space-y-3">
+                {billing.lines.map(l => {
+                  const saved = billing.responses.find(r => r.key === l.key);
+                  const d = decisions[l.key];
+                  return (
+                    <div key={l.key} className="border rounded-xl p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium">{l.description}</p>
+                          <p className="text-xs text-muted-foreground">{l.quantity} × R$ {fmtBrl(l.unitValue)}</p>
+                        </div>
+                        <p className="text-sm font-bold shrink-0">R$ {fmtBrl(l.amount)}</p>
+                      </div>
+
+                      {billing.responded ? (
+                        <div className="mt-2">
+                          {saved?.status === 'contested' ? (
+                            <>
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-full px-2 py-0.5"><Flag size={11} /> Contestada</span>
+                              {saved.note && <p className="text-xs text-muted-foreground mt-1.5">Motivo: {saved.note}</p>}
+                            </>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-xs font-medium text-green-700 bg-green-50 border border-green-200 rounded-full px-2 py-0.5"><ThumbsUp size={11} /> Aceita</span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="mt-3">
+                          <div className="grid grid-cols-2 gap-2">
+                            <button type="button" onClick={() => setDecision(l.key, 'accepted')}
+                              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg border text-sm font-medium transition ${d?.status === 'accepted' ? 'bg-green-600 text-white border-green-600' : 'hover:bg-green-50 border-green-300 text-green-700'}`}>
+                              <ThumbsUp size={14} /> Aceitar
+                            </button>
+                            <button type="button" onClick={() => setDecision(l.key, 'contested')}
+                              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg border text-sm font-medium transition ${d?.status === 'contested' ? 'bg-red-600 text-white border-red-600' : 'hover:bg-red-50 border-red-300 text-red-700'}`}>
+                              <Flag size={14} /> Contestar
+                            </button>
+                          </div>
+                          {d?.status === 'contested' && (
+                            <textarea
+                              rows={2}
+                              value={d.note}
+                              onChange={(e) => setNote(l.key, e.target.value)}
+                              placeholder="Explique por que está contestando esta cobrança"
+                              className="mt-2 w-full border rounded-lg px-3 py-2 text-sm bg-background resize-none focus:outline-none focus:ring-2 focus:ring-primary"
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between mt-4 pt-3 border-t">
+                <span className="text-sm font-semibold">Total</span>
+                <span className="text-lg font-bold">R$ {fmtBrl(billing.total)}</span>
+              </div>
+
+              {billing.observation && (
+                <p className="text-xs text-muted-foreground whitespace-pre-wrap mt-3"><strong>Observações:</strong> {billing.observation}</p>
+              )}
+
+              {!billing.responded && (
+                <>
+                  {chargesError && (
+                    <div className="bg-destructive/10 text-destructive text-sm rounded-lg px-4 py-3 mt-4">{chargesError}</div>
+                  )}
+                  <div className="flex flex-col sm:flex-row gap-2 mt-4">
+                    <button type="button" onClick={acceptAll}
+                      className="sm:flex-1 py-2.5 rounded-xl border text-sm font-medium hover:bg-accent transition">
+                      Aceitar todas
+                    </button>
+                    <button type="button" onClick={submitCharges} disabled={chargesSubmitting}
+                      className="sm:flex-1 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 disabled:opacity-50 transition-opacity">
+                      {chargesSubmitting ? 'Enviando...' : 'Enviar resposta'}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           )}
 

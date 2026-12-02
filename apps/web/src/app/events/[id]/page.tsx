@@ -21,6 +21,7 @@ import EventProfessionalsTab from '@/components/EventProfessionalsTab';
 import EventSpotifyPlaylist from '@/components/EventSpotifyPlaylist';
 import UserpStatusBanner from '@/components/UserpStatusBanner';
 import CheckinLimitAlert from '@/components/CheckinLimitAlert';
+import EventChargesPanel, { type ChargeBilling } from '@/components/EventChargesPanel';
 import { eventsApi, guestsApi, degustacoesApi } from '@/lib/api';
 import { formatDateTime, getStatusColor, getStatusLabel, getEventDisplayStatus, formatPhone, formatCpf } from '@/lib/utils';
 import {
@@ -66,6 +67,7 @@ interface Event {
   _count?: { guests: number };
   contracts?: EventContract[];
   npsOrganizador?: { submittedAt: string | null } | null;
+  chargeBilling?: ChargeBilling | null;
   degustacao?: {
     visibility: string;
     maxGuests: number;
@@ -902,6 +904,9 @@ export default function EventDetailPage() {
             )}
           </div>
         </div>
+
+        {/* Cobranças do encerramento + resposta do cliente no link do NPS */}
+        {event.chargeBilling && <EventChargesPanel eventId={eventId} billing={event.chargeBilling} />}
 
         {/* Client portal panel */}
         {showClientPanel && (

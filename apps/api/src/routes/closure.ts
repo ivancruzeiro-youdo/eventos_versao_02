@@ -7,6 +7,7 @@ import { registrarCheckoutsUserp, type CheckoutResult } from '../services/userp-
 
 const CHECKOUT_WAIT_MS = 25_000;
 import { computeClosureBilling } from '../lib/closure-billing.js';
+import { chargeLines, summarizeChargeResponses } from '../lib/closure-charges.js';
 
 const closureSchema = z.object({
   itensQuebrados: z.string().optional(),
@@ -49,12 +50,39 @@ const closureSchema = z.object({
     .optional(),
 });
 
+const chargeResponseSchema = z.object({
+  respondentName: z.string().trim().max(120).optional(),
+  responses: z
+    .array(
+      z.object({
+        key: z.string().min(1),
+        status: z.enum(['accepted', 'contested']),
+        note: z.string().trim().max(1000).optional(),
+      }),
+    )
+    .min(1),
+});
+
 const npsSubmitSchema = z.object({
   score: z.number().int().min(0).max(10),
   comentario: z.string().optional(),
   respondenteName: z.string().optional(),
   imagemBase64: z.string().optional(),
 });
+
+// Visão pública (cliente) das cobranças do encerramento — nunca inclui cobranças retiradas (interno).
+function publicBilling(closure: any) {
+  const lines = chargeLines(closure);
+  const responses = closure.chargeResponses ?? [];
+  const summary = summarizeChargeResponses(lines, responses);
+  return {
+    lines,
+    total: summary.total,
+    observation: closure.itensQuebrados?.trim() || null,
+    responded: responses.length > 0,
+    responses: responses.map((r: any) => ({ key: r.chargeKey, status: r.status, note: r.note })),
+  };
+}
 
 export async function closureRoutes(app: FastifyInstance) {
   // POST /events/:id/encerrar — create closure record, set status encerrado, generate NPS token
@@ -207,6 +235,7 @@ export async function closureRoutes(app: FastifyInstance) {
         },
         charges: { orderBy: { createdAt: 'asc' } },
         removedCharges: { orderBy: { createdAt: 'asc' } },
+        chargeResponses: { orderBy: { respondedAt: 'asc' } },
         npsOrganizador: {
           select: {
             id: true,
@@ -247,7 +276,10 @@ export async function closureRoutes(app: FastifyInstance) {
     // relatório mostra exatamente o que foi (ou será, se ainda não foi encerrado) cobrado.
     const billing = computeClosureBilling(closure);
 
-    return { success: true, closure, npsUrl, checkedInGuests, notCheckedInGuests, billing };
+    const lines = chargeLines(closure);
+    const chargeSummary = summarizeChargeResponses(lines, closure.chargeResponses ?? []);
+
+    return { success: true, closure, npsUrl, checkedInGuests, notCheckedInGuests, billing, chargeLines: lines, chargeSummary };
   });
 
   // GET /closure/attachments/:id — download a single attachment (base64)
@@ -265,6 +297,7 @@ export async function closureRoutes(app: FastifyInstance) {
     const nps = await (prisma as any).eventNPSOrganizador.findUnique({
       where: { token },
       include: {
+        closure: { include: { charges: { orderBy: { createdAt: 'asc' } }, chargeResponses: { orderBy: { respondedAt: 'asc' } } } },
         event: {
           select: {
             name: true, startAt: true, clientName: true,
@@ -289,6 +322,8 @@ export async function closureRoutes(app: FastifyInstance) {
       googleReviewVenues,
       alreadySubmitted: !!nps.submittedAt,
       score: nps.score,
+      // As cobranças só aparecem depois que a pesquisa foi respondida (é a tela seguinte dela).
+      billing: nps.submittedAt ? publicBilling(nps.closure) : null,
     };
   });
 
@@ -314,7 +349,95 @@ export async function closureRoutes(app: FastifyInstance) {
       },
     });
 
-    return { success: true, nps: updated };
+    const closure = await (prisma as any).eventClosure.findUnique({
+      where: { id: nps.closureId },
+      include: { charges: { orderBy: { createdAt: 'asc' } }, chargeResponses: true },
+    });
+
+    return { success: true, nps: updated, billing: publicBilling(closure) };
+  });
+
+  // POST /nps-org/:token/charges — PUBLIC — cliente aceita ou contesta cada cobrança (uma única vez)
+  app.post('/nps-org/:token/charges', async (request, reply) => {
+    const { token } = request.params as { token: string };
+
+    const nps = await (prisma as any).eventNPSOrganizador.findUnique({
+      where: { token },
+      include: { closure: { include: { charges: true, chargeResponses: true } } },
+    });
+    if (!nps) return reply.status(404).send({ error: 'Pesquisa não encontrada' });
+    if (!nps.submittedAt) return reply.status(400).send({ error: 'Responda a pesquisa antes de avaliar as cobranças.' });
+
+    const parsed = chargeResponseSchema.safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'Dados inválidos.' });
+    const body = parsed.data;
+
+    const lines = chargeLines(nps.closure);
+    if (lines.length === 0) return reply.status(400).send({ error: 'Não há cobranças neste evento.' });
+    if (nps.closure.chargeResponses.length > 0) return reply.status(409).send({ error: 'As cobranças já foram respondidas.' });
+
+    // Tem que responder exatamente as cobranças existentes — nada faltando, nada de chave desconhecida.
+    const byKey = new Map(body.responses.map((r) => [r.key, r]));
+    if (byKey.size !== body.responses.length || byKey.size !== lines.length || lines.some((l) => !byKey.has(l.key))) {
+      return reply.status(400).send({ error: 'Responda todas as cobranças (aceitar ou contestar).' });
+    }
+    for (const r of byKey.values()) {
+      if (r.status === 'contested' && (r.note ?? '').length < 5) {
+        return reply.status(400).send({ error: 'Informe o motivo de cada contestação (mínimo 5 caracteres).' });
+      }
+    }
+
+    const respondentName = body.respondentName || nps.respondenteName || null;
+    try {
+      await (prisma as any).eventClosureChargeResponse.createMany({
+        data: lines.map((l) => {
+          const r = byKey.get(l.key)!;
+          return {
+            closureId: nps.closureId,
+            chargeKey: l.key,
+            description: l.description,
+            amount: l.amount,
+            status: r.status,
+            note: r.status === 'contested' ? r.note : null,
+            respondentName,
+          };
+        }),
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') return reply.status(409).send({ error: 'As cobranças já foram respondidas.' });
+      throw err;
+    }
+
+    // Trilha pra equipe: comentário de sistema no histórico do evento + auditoria.
+    try {
+      const fmt = (v: number) => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const rows = lines.map((l) => {
+        const r = byKey.get(l.key)!;
+        return r.status === 'accepted'
+          ? `• ${l.description}: R$ ${fmt(l.amount)} — aceita`
+          : `• ${l.description}: R$ ${fmt(l.amount)} — CONTESTADA: ${r.note}`;
+      });
+      const contested = lines.filter((l) => byKey.get(l.key)!.status === 'contested');
+      const who = respondentName ? `(${respondentName}) ` : '';
+      const head = contested.length
+        ? `Cobranças do encerramento — cliente ${who}contestou ${contested.length} de ${lines.length}:`
+        : `Cobranças do encerramento — cliente ${who}aceitou todas (${lines.length}):`;
+      await prisma.eventComment.create({ data: { eventId: nps.eventId, userId: null, isSystem: true, content: `${head}\n${rows.join('\n')}` } });
+      await prisma.auditLog.create({
+        data: {
+          userId: null, action: 'closure_charges_responded', entityType: 'Event', entityId: nps.eventId,
+          after: { respondentName, responses: lines.map((l) => ({ key: l.key, amount: l.amount, ...byKey.get(l.key) })) } as any,
+        },
+      });
+    } catch (err: any) {
+      console.error(`[closure] evento ${nps.eventId}: falha ao registrar resposta das cobranças: ${err.message}`);
+    }
+
+    const closure = await (prisma as any).eventClosure.findUnique({
+      where: { id: nps.closureId },
+      include: { charges: { orderBy: { createdAt: 'asc' } }, chargeResponses: true },
+    });
+    return { success: true, billing: publicBilling(closure) };
   });
 
   // GET /events/:id/nps-org — admin view NPS result

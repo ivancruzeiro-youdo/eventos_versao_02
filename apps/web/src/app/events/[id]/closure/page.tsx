@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import Layout from '@/components/Layout';
 import { closureApi } from '@/lib/api';
+import EventChargesPanel, { type ChargeBilling } from '@/components/EventChargesPanel';
 import { Copy, CheckCircle, FileText, AlertTriangle, Star, Car, Gift, Download, X, Loader2, Users, Clock, UserX, FileDown } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -70,6 +71,7 @@ export default function ClosurePage() {
   const eventId = params.id as string;
   const [closure, setClosure] = useState<any>(null);
   const [billing, setBilling] = useState<{ obs: string; valor: number } | null>(null);
+  const [chargeBilling, setChargeBilling] = useState<ChargeBilling | null>(null);
   const [npsUrl, setNpsUrl] = useState('');
   const [checkedInGuests, setCheckedInGuests] = useState<{ id: string; name: string; checkedInAt: string }[]>([]);
   const [notCheckedInGuests, setNotCheckedInGuests] = useState<{ id: string; name: string }[]>([]);
@@ -97,6 +99,7 @@ export default function ClosurePage() {
       ]);
       setClosure(res.closure);
       setBilling(res.billing || null);
+      setChargeBilling(res.chargeLines?.length ? { ...res.chargeSummary, lines: res.chargeLines, responses: res.closure.chargeResponses ?? [] } : null);
       setNpsUrl(res.npsUrl || '');
       setCheckedInGuests(res.checkedInGuests || []);
       setNotCheckedInGuests(res.notCheckedInGuests || []);
@@ -382,6 +385,9 @@ export default function ClosurePage() {
             </div>
           )}
         </div>
+
+        {/* Cobranças lançadas + resposta do cliente (aceitar/contestar) no link do NPS */}
+        {chargeBilling && <div className="-mt-3"><EventChargesPanel eventId={eventId} billing={chargeBilling} hideLink /></div>}
 
         {/* A&B excedente */}
         {!!closure.abExcessQty && (

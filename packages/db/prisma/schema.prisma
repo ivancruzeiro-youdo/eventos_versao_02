@@ -2171,6 +2171,7 @@ model EventClosure {
   attachments    ClosureAttachment[]
   charges        EventClosureCharge[]
   removedCharges EventClosureRemovedCharge[]
+  chargeResponses EventClosureChargeResponse[]
   npsOrganizador EventNPSOrganizador?
 
   @@index([eventId])
@@ -2208,6 +2209,27 @@ model EventClosureRemovedCharge {
 
   closure EventClosure @relation(fields: [closureId], references: [id], onDelete: Cascade)
 
+  @@index([closureId])
+}
+
+// Resposta do cliente a cada cobrança lançada automaticamente no encerramento — mostrada no link do
+// NPS depois que a pesquisa é respondida. Uma linha por cobrança: `chargeKey` é 'ab_excess' (excedente
+// de A&B) ou o id de um EventClosureCharge. Descrição e valor são cópia do momento da resposta, pra o
+// registro não mudar se algo for ajustado depois. status: 'accepted' | 'contested' (contestar exige motivo).
+model EventClosureChargeResponse {
+  id             String   @id @default(uuid())
+  closureId      String
+  chargeKey      String
+  description    String
+  amount         Float
+  status         String
+  note           String?
+  respondentName String?
+  respondedAt    DateTime @default(now())
+
+  closure EventClosure @relation(fields: [closureId], references: [id], onDelete: Cascade)
+
+  @@unique([closureId, chargeKey])
   @@index([closureId])
 }
 
