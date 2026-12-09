@@ -7,7 +7,7 @@ import {
   Upload, Trash2, Plus, Search, CheckCircle, AlertCircle,
   FileImage, FileVideo, User, ChevronDown, ChevronRight, X,
   Utensils, Circle, LayoutGrid, Lock, MonitorPlay, Video, Music,
-  Image as ImageIcon, Pencil, Check, ZoomIn, ZoomOut, Wine, MapPin, PartyPopper,
+  Image as ImageIcon, Pencil, Check, ZoomIn, ZoomOut, Wine, MapPin, PartyPopper, HardHat,
   ShieldCheck, ArrowRight, ArrowLeft,
 } from 'lucide-react';
 import { ELEMENT_ICONS } from '@/components/layout-element-icons';
@@ -1311,7 +1311,7 @@ function FoodTab({ token, jwt, approvals, onToggle, locked, category = 'ab' }: {
   approvals: ApprovalSet;
   onToggle: (itemType: string, itemId: string) => Promise<void>;
   locked?: boolean;
-  category?: 'ab' | 'entretenimento';
+  category?: 'ab' | 'entretenimento' | 'infra';
 }) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -1330,8 +1330,8 @@ function FoodTab({ token, jwt, approvals, onToggle, locked, category = 'ab' }: {
     setToggling(t => ({ ...t, [itemId]: false }));
   }
 
-  const label = category === 'ab' ? 'A&B' : 'Entretenimento';
-  const Icon = category === 'ab' ? Utensils : PartyPopper;
+  const label = category === 'ab' ? 'A&B' : category === 'infra' ? 'Infraestrutura' : 'Entretenimento';
+  const Icon = category === 'ab' ? Utensils : category === 'infra' ? HardHat : PartyPopper;
 
   if (loading) return <div className="py-8 text-center text-gray-400">Carregando itens de {label}...</div>;
 
@@ -2524,6 +2524,7 @@ const TABS = [
   { id: 'schedule', label: 'Cronograma', icon: Clock },
   { id: 'ab', label: 'A&B', icon: Utensils },
   { id: 'entretenimento', label: 'Entretenimento', icon: PartyPopper },
+  { id: 'infra', label: 'Infraestrutura', icon: HardHat },
   { id: 'degustacoes', label: 'Degustações', icon: Wine },
   { id: 'guests', label: 'Convidados', icon: Users },
   { id: 'fornecedores', label: 'Fornecedores', icon: User },
@@ -2651,6 +2652,7 @@ export default function ClientPortalPage() {
         {activeTab === 'fornecedores' && <FornecedoresTab token={token} jwt={jwt} />}
         {activeTab === 'ab' && <FoodTab token={token} jwt={jwt} approvals={approvals} onToggle={toggleApproval} locked={locked} category="ab" />}
         {activeTab === 'entretenimento' && <FoodTab token={token} jwt={jwt} approvals={approvals} onToggle={toggleApproval} locked={locked} category="entretenimento" />}
+        {activeTab === 'infra' && <FoodTab token={token} jwt={jwt} approvals={approvals} onToggle={toggleApproval} locked={locked} category="infra" />}
         {activeTab === 'degustacoes' && <DegustacoesTab token={token} jwt={jwt} />}
         {activeTab === 'plan' && <PlanTab token={token} jwt={jwt} approvals={approvals} onToggle={toggleApproval} locked={locked} />}
         {activeTab === 'schedule' && <ScheduleTab token={token} jwt={jwt} approvals={approvals} onToggle={toggleApproval} locked={locked} />}
