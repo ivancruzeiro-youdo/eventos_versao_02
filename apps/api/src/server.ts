@@ -35,6 +35,8 @@ import { closureRoutes } from './routes/closure.js';
 import { clientRoutes } from './routes/client.js';
 import { supplierRoutes } from './routes/suppliers.js';
 import { peopleRoutes } from './routes/people.js';
+import { supplierPortalRoutes } from './routes/supplier-portal.js';
+import { supplierAdminRoutes } from './routes/supplier-admin.js';
 import { activitiesRoutes } from './routes/activities.js';
 import { layoutRoutes } from './routes/layout.js';
 import { parkingRoutes } from './routes/parking.js';
@@ -213,6 +215,8 @@ const start = async () => {
   await app.register(clientRoutes, { prefix: '/api/v2' });
   await app.register(supplierRoutes, { prefix: '/api/v2' });
   await app.register(peopleRoutes, { prefix: '/api/v2' });
+  await app.register(supplierPortalRoutes, { prefix: '/api/v2' });
+  await app.register(supplierAdminRoutes, { prefix: '/api/v2' });
   await app.register(activitiesRoutes, { prefix: '/api/v2' });
   await app.register(layoutRoutes, { prefix: '/api/v2' });
   await app.register(parkingRoutes, { prefix: '/api/v2' });

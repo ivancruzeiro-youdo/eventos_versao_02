@@ -17,6 +17,7 @@ interface Schedule {
   description: string | null;
   alarmMinutesBefore: number | null;
   alarmMessage: string | null;
+  visibleToSuppliers?: boolean;
   alarmSentAt: string | null;
   team: {
     id: string;
@@ -60,7 +61,7 @@ const ALARM_OPTIONS = [
   { value: '120', label: '2 horas antes' },
 ];
 
-const EMPTY_FORM = { name: '', teamId: '', startAt: '', endAt: '', description: '', fileId: '', alarmMinutesBefore: '', alarmMessage: '' };
+const EMPTY_FORM = { name: '', teamId: '', startAt: '', endAt: '', description: '', fileId: '', alarmMinutesBefore: '', alarmMessage: '', visibleToSuppliers: false };
 
 interface EventScheduleTabProps {
   eventId: string;
@@ -147,6 +148,7 @@ export default function EventScheduleTab({ eventId }: EventScheduleTabProps) {
         fileId: formData.fileId || null,
         alarmMinutesBefore: formData.alarmMinutesBefore === '' ? null : Number(formData.alarmMinutesBefore),
         alarmMessage: formData.alarmMinutesBefore === '' ? null : (formData.alarmMessage.trim() || null),
+        visibleToSuppliers: formData.visibleToSuppliers,
       };
 
       const url = editingId
@@ -202,6 +204,7 @@ export default function EventScheduleTab({ eventId }: EventScheduleTabProps) {
       fileId: schedule.file?.id || '',
       alarmMinutesBefore: schedule.alarmMinutesBefore == null ? '' : String(schedule.alarmMinutesBefore),
       alarmMessage: schedule.alarmMessage || '',
+      visibleToSuppliers: !!schedule.visibleToSuppliers,
     });
     setEditingId(schedule.id);
     setShowForm(true);
@@ -356,6 +359,18 @@ export default function EventScheduleTab({ eventId }: EventScheduleTabProps) {
                 </>
               )}
             </div>
+            <label className="flex items-start gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={formData.visibleToSuppliers}
+                onChange={(e) => setFormData({ ...formData, visibleToSuppliers: e.target.checked })}
+                className="mt-0.5"
+              />
+              <span>
+                Visível para fornecedores
+                <span className="block text-xs text-muted-foreground">Aparece no cronograma do Portal do Fornecedor (ex.: montagem, passagem de som, entrada de equipamento).</span>
+              </span>
+            </label>
             <div>
               <label className="block text-sm font-medium mb-1">Arquivo Relacionado (opcional)</label>
               <select
@@ -484,6 +499,11 @@ export default function EventScheduleTab({ eventId }: EventScheduleTabProps) {
                         {schedule.alarmMinutesBefore === 0 ? 'Alarme na hora' : `Alarme ${schedule.alarmMinutesBefore} min antes`}
                         {schedule.alarmSentAt && ` · enviado ${formatTimeOnly(schedule.alarmSentAt)}`}
                       </p>
+                    )}
+                    {schedule.visibleToSuppliers && (
+                      <span className="inline-flex items-center gap-1 text-xs bg-sky-50 text-sky-700 border border-sky-200 px-2 py-0.5 rounded-full ml-1 mb-1">
+                        Fornecedores veem
+                      </span>
                     )}
                     {schedule.alarmMessage && (
                       <p className="text-xs text-amber-800 mt-1">⏰ {schedule.alarmMessage}</p>

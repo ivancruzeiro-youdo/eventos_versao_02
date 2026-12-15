@@ -315,6 +315,7 @@ model Venue {
   rules            VenueRule[]
   ruleLinks        VenueRuleLink[]
   questionLinks    VenueQuestionLink[]
+  supplierQuestionLinks SupplierQuestionVenueLink[]
 
   @@index([employerId])
 }
@@ -1072,6 +1073,8 @@ model EventSchedule {
   alarmMinutesBefore Int?
   alarmMessage       String?
   alarmSentAt        DateTime?
+  // Aparece no portal do fornecedor. Padrão: não (o cronograma tem itens internos).
+  visibleToSuppliers Boolean  @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -2297,6 +2300,9 @@ model Person {
   // contratos/usuarios/create.php) — guardado pra não precisar relocalizar por CPF a cada
   // vínculo novo, e pra saber a quem enviar a foto (usuarios/update-foto.php).
   userpUsuarioId Int?
+  // Consentimento (LGPD, dado biométrico) pra usar a foto no controle de acesso — gravado quando a
+  // foto é enviada pelo portal do fornecedor. Sem consentimento a foto não vai pra portaria.
+  faceConsentAt DateTime?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -2335,12 +2341,84 @@ model EventProfessional {
   checkedInById String?
   createdAt     DateTime  @default(now())
 
-  event Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+  // ── Portal do fornecedor ──
+  companyName   String?   // empresa do fornecedor (ex.: "Studio X Fotografia")
+  // Membro de equipe: aponta pro responsável (o fornecedor que cadastrou a equipe no portal).
+  // null = é o próprio responsável/fornecedor vinculado pela equipe YouDO ou pelo cliente.
+  responsibleId String?
+  addedBy       String?   // 'staff' | 'client' | 'supplier'
+  invitedAt     DateTime? // convite do portal enviado por WhatsApp
+  rulesAcceptedAt DateTime?
+  rulesAccepted Json?     // cópia das regras aceitas (id, texto, espaços) no momento do aceite
+  checklistSubmittedAt DateTime?
+
+  event       Event               @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  person      Person              @relation(fields: [personId], references: [id], onDelete: Cascade)
+  responsible EventProfessional?  @relation("ProfessionalTeam", fields: [responsibleId], references: [id], onDelete: Cascade)
+  team        EventProfessional[] @relation("ProfessionalTeam")
+  answers     EventSupplierAnswer[]
 
   @@unique([eventId, personId])
   @@index([eventId])
   @@index([personId])
+  @@index([responsibleId])
+}
+
+// Senha do portal do fornecedor — por CPF (o login é CPF + senha, ou código por WhatsApp). Quem
+// pode entrar é decidido pelos vínculos em EventProfessional (pessoa com esse CPF), não por aqui.
+model SupplierCredential {
+  id           String    @id @default(uuid())
+  cpf          String    @unique
+  passwordHash String
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+// Checklist do fornecedor: biblioteca central de perguntas (Locais → "Checklist do fornecedor"),
+// vinculadas a espaços (SupplierQuestionVenueLink) ou valendo pra todos (allVenues). Separada das
+// perguntas do plano (VenueQuestion), que são do cliente e respondidas uma vez por evento — aqui
+// cada fornecedor responde as suas.
+model SupplierQuestion {
+  id        String       @id @default(uuid())
+  text      String
+  type      QuestionType
+  required  Boolean      @default(false)
+  options   Json?
+  allVenues Boolean      @default(false)
+  order     Int          @default(0)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  venueLinks SupplierQuestionVenueLink[]
+  answers    EventSupplierAnswer[]
+}
+
+model SupplierQuestionVenueLink {
+  id         String   @id @default(uuid())
+  venueId    String
+  questionId String
+  createdAt  DateTime @default(now())
+
+  venue    Venue            @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  question SupplierQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([venueId, questionId])
+  @@index([questionId])
+}
+
+model EventSupplierAnswer {
+  id             String   @id @default(uuid())
+  professionalId String
+  questionId     String
+  answer         Json
+  updatedAt      DateTime @updatedAt
+
+  professional EventProfessional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  question     SupplierQuestion  @relation(fields: [questionId], references: [id], onDelete: Restrict)
+
+  @@unique([professionalId, questionId])
+  @@index([questionId])
 }
 
 // ============================================

@@ -36,6 +36,40 @@ export async function blacklistToken(token: string, expiresInSeconds: number): P
   }
 }
 
+// Chave/valor JSON com expiração — usado pelo código de acesso por WhatsApp do portal do
+// fornecedor. Sem Redis (dev local), cai num Map em memória com a mesma semântica de TTL.
+const memoryKv = new Map<string, { value: string; expiresAt: number }>();
+
+export async function kvSetJson(key: string, value: unknown, ttlSeconds: number): Promise<void> {
+  const json = JSON.stringify(value);
+  const redis = getRedis();
+  if (redis) {
+    await redis.set(key, json, 'EX', ttlSeconds);
+    return;
+  }
+  memoryKv.set(key, { value: json, expiresAt: Date.now() + ttlSeconds * 1000 });
+}
+
+export async function kvGetJson<T>(key: string): Promise<{ value: T; ttlSeconds: number } | null> {
+  const redis = getRedis();
+  if (redis) {
+    const [json, ttl] = await Promise.all([redis.get(key), redis.ttl(key)]);
+    if (!json) return null;
+    return { value: JSON.parse(json) as T, ttlSeconds: Math.max(ttl, 1) };
+  }
+  const hit = memoryKv.get(key);
+  if (!hit) return null;
+  const left = Math.ceil((hit.expiresAt - Date.now()) / 1000);
+  if (left <= 0) { memoryKv.delete(key); return null; }
+  return { value: JSON.parse(hit.value) as T, ttlSeconds: left };
+}
+
+export async function kvDel(key: string): Promise<void> {
+  const redis = getRedis();
+  if (redis) { await redis.del(key); return; }
+  memoryKv.delete(key);
+}
+
 export async function isTokenBlacklisted(token: string): Promise<boolean> {
   const redis = getRedis();
   if (!redis) return false;

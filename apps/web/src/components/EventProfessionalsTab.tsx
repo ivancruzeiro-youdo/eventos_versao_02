@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, UserPlus, X, Pencil, Trash2, User, Camera, CheckCircle2 } from 'lucide-react';
+import { Search, UserPlus, X, Pencil, Trash2, User, Camera, CheckCircle2, Send, ChevronDown, ChevronRight, ScanFace, ListChecks, ScrollText, Building2 } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -19,8 +19,36 @@ interface EventProfessional {
   eventId: string;
   role: string;
   checkedInAt: string | null;
+  responsibleId?: string | null;
+  companyName?: string | null;
   person: Person;
 }
+
+// Situação do fornecedor no Portal do Fornecedor (GET /events/:id/suppliers).
+interface SupplierStatus {
+  id: string;
+  companyName: string | null;
+  addedBy: string | null;
+  invitedAt: string | null;
+  rulesAcceptedAt: string | null;
+  checklistSubmittedAt: string | null;
+  canLogin: boolean;
+  answeredCount: number;
+  questionCount: number;
+  missingPhotos: number;
+  checklist: { id: string; text: string; type: string; required: boolean; answer: any }[];
+  team: { id: string; role: string; checkedInAt: string | null; person: Person & { faceConsentAt?: string | null } }[];
+}
+
+function fmtAnswer(a: any): string {
+  if (a === null || a === undefined || a === '') return '—';
+  if (typeof a === 'boolean') return a ? 'Sim' : 'Não';
+  if (Array.isArray(a)) return a.length ? a.join(', ') : '—';
+  if (typeof a === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a)) return a.split('-').reverse().join('/');
+  return String(a);
+}
+
+const shortDate = (iso: string) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 interface Props {
   eventId: string;
@@ -126,6 +154,7 @@ function AddProfessionalModal({ eventId, onClose, onSaved }: ModalProps) {
   const [cpf, setCpf] = useState('');
   const [whatsapp, setWhatsapp] = useState('');
   const [role, setRole] = useState('');
+  const [companyName, setCompanyName] = useState('');
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -180,7 +209,7 @@ function AddProfessionalModal({ eventId, onClose, onSaved }: ModalProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ personId: person.id, role }),
+        body: JSON.stringify({ personId: person.id, role, companyName: companyName.trim() || null }),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || 'Erro ao vincular');
@@ -218,7 +247,7 @@ function AddProfessionalModal({ eventId, onClose, onSaved }: ModalProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ personId, role }),
+        body: JSON.stringify({ personId, role, companyName: companyName.trim() || null }),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || 'Erro ao vincular');
@@ -311,12 +340,12 @@ function AddProfessionalModal({ eventId, onClose, onSaved }: ModalProps) {
                   className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" />
               </div>
               <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1 block">CPF (opcional)</label>
+                <label className="text-xs font-medium text-muted-foreground mb-1 block">CPF <span className="font-normal">(necessário para o Portal do Fornecedor)</span></label>
                 <input value={cpf} onChange={e => setCpf(formatCpf(e.target.value))} placeholder="000.000.000-00"
                   className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" />
               </div>
               <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1 block">WhatsApp (opcional)</label>
+                <label className="text-xs font-medium text-muted-foreground mb-1 block">WhatsApp <span className="font-normal">(recebe o convite e o código de acesso)</span></label>
                 <input value={whatsapp} onChange={e => setWhatsapp(formatWhatsapp(e.target.value))} placeholder="(11) 99999-9999"
                   className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" />
               </div>
@@ -328,6 +357,12 @@ function AddProfessionalModal({ eventId, onClose, onSaved }: ModalProps) {
             <input value={role} onChange={e => setRole(e.target.value)} placeholder="Ex: Fotógrafo, Músico, DJ…"
               className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" />
           </div>
+          <div>
+            <label className="text-xs font-medium text-muted-foreground mb-1 block">Empresa (opcional)</label>
+            <input value={companyName} onChange={e => setCompanyName(e.target.value)} placeholder="Ex: Flores & Cia Decoração"
+              className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" />
+          </div>
+          <p className="text-[11px] text-muted-foreground">Com CPF e WhatsApp, o fornecedor recebe automaticamente o convite do Portal do Fornecedor (horários, endereço, regras, checklist e cadastro da equipe com foto).</p>
 
           {error && <p className="text-xs text-destructive bg-destructive/10 px-3 py-2 rounded-lg">{error}</p>}
 
@@ -356,22 +391,45 @@ export default function EventProfessionalsTab({ eventId }: Props) {
   const [editRoleId, setEditRoleId] = useState<string | null>(null);
   const [roleValue, setRoleValue] = useState('');
   const [saving, setSaving] = useState(false);
+  const [suppliers, setSuppliers] = useState<Record<string, SupplierStatus>>({});
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [inviting, setInviting] = useState<string | null>(null);
 
   async function load() {
     setLoading(true);
     try {
-      const r = await fetch(`/api/v2/events/${eventId}/professionals`, { credentials: 'include' });
+      const [r, rs] = await Promise.all([
+        fetch(`/api/v2/events/${eventId}/professionals`, { credentials: 'include' }),
+        fetch(`/api/v2/events/${eventId}/suppliers`, { credentials: 'include' }),
+      ]);
       const d = await r.json();
-      setProfessionals(d.professionals || []);
+      // Membros de equipe cadastrados pelo fornecedor aparecem dentro do responsável.
+      setProfessionals((d.professionals || []).filter((p: EventProfessional) => !p.responsibleId));
+      const ds = rs.ok ? await rs.json() : { suppliers: [] };
+      setSuppliers(Object.fromEntries((ds.suppliers || []).map((x: SupplierStatus) => [x.id, x])));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function invite(professionalId: string) {
+    setInviting(professionalId);
+    try {
+      const r = await fetch(`/api/v2/event-professionals/${professionalId}/invite`, { method: 'POST', credentials: 'include' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(d.error || 'Não foi possível enviar o convite.'); return; }
+      await load();
+    } finally {
+      setInviting(null);
     }
   }
 
   useEffect(() => { load(); }, [eventId]);
 
   async function removeProfessional(personId: string) {
-    if (!confirm('Remover esse profissional do evento?')) return;
+    const pr = professionals.find(x => x.personId === personId);
+    const teamSize = pr ? (suppliers[pr.id]?.team.length ?? 0) : 0;
+    if (!confirm(teamSize ? `Remover esse fornecedor do evento? A equipe dele (${teamSize} pessoa(s)) também será removida.` : 'Remover esse profissional do evento?')) return;
     await fetch(`/api/v2/events/${eventId}/professionals/${personId}`, { method: 'DELETE', credentials: 'include' });
     setProfessionals(p => p.filter(x => x.personId !== personId));
   }
@@ -426,12 +484,17 @@ export default function EventProfessionalsTab({ eventId }: Props) {
         </div>
       ) : (
         <div className="space-y-2">
-          {professionals.map(pr => (
-            <div key={pr.personId} className="flex items-center gap-3 p-3 border rounded-xl bg-card hover:bg-muted/30 transition group">
+          {professionals.map(pr => {
+            const st = suppliers[pr.id];
+            const open = expanded === pr.id;
+            return (
+            <div key={pr.personId} className="border rounded-xl bg-card overflow-hidden">
+            <div className="flex items-center gap-3 p-3 hover:bg-muted/30 transition group">
               <Avatar person={pr.person} size={44} />
 
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium truncate">{pr.person.name}</p>
+                {(st?.companyName || pr.companyName) && <p className="text-xs text-muted-foreground flex items-center gap-1"><Building2 size={11} /> {st?.companyName || pr.companyName}</p>}
                 {pr.person.cpf && <p className="text-xs text-muted-foreground">{formatCpf(pr.person.cpf)}</p>}
                 {pr.person.whatsapp && (
                   <a
@@ -490,7 +553,77 @@ export default function EventProfessionalsTab({ eventId }: Props) {
                 <Trash2 size={14} />
               </button>
             </div>
-          ))}
+
+            {st && (
+              <div className="px-3 pb-3 flex flex-wrap items-center gap-1.5 text-[11px]">
+                {!st.canLogin ? (
+                  <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground">Sem CPF — não acessa o portal</span>
+                ) : st.invitedAt ? (
+                  <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700" title={shortDate(st.invitedAt)}>Convidado</span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground">Não convidado</span>
+                )}
+                <span className={`px-2 py-0.5 rounded-full flex items-center gap-1 ${st.rulesAcceptedAt ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'}`}>
+                  <ScrollText size={10} /> {st.rulesAcceptedAt ? 'Regras aceitas' : 'Regras pendentes'}
+                </span>
+                {st.questionCount > 0 && (
+                  <span className={`px-2 py-0.5 rounded-full flex items-center gap-1 ${st.checklistSubmittedAt ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'}`}>
+                    <ListChecks size={10} /> Checklist {st.checklistSubmittedAt ? 'enviado' : `${st.answeredCount}/${st.questionCount}`}
+                  </span>
+                )}
+                <span className={`px-2 py-0.5 rounded-full flex items-center gap-1 ${st.missingPhotos ? 'bg-amber-50 text-amber-700' : 'bg-green-50 text-green-700'}`}>
+                  <ScanFace size={10} /> {st.missingPhotos ? `${st.missingPhotos} sem foto` : 'Fotos ok'}
+                </span>
+                {st.canLogin && pr.person.whatsapp && (
+                  <button onClick={() => invite(pr.id)} disabled={inviting === pr.id}
+                    className="px-2 py-0.5 rounded-full border hover:bg-accent flex items-center gap-1 disabled:opacity-50">
+                    <Send size={10} /> {inviting === pr.id ? 'Enviando…' : st.invitedAt ? 'Reenviar convite' : 'Enviar convite'}
+                  </button>
+                )}
+                {(st.team.length > 0 || st.questionCount > 0) && (
+                  <button onClick={() => setExpanded(open ? null : pr.id)} className="ml-auto px-2 py-0.5 rounded-full hover:bg-accent flex items-center gap-1 text-muted-foreground">
+                    {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Equipe ({st.team.length}){st.questionCount > 0 ? ' · Respostas' : ''}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {st && open && (
+              <div className="border-t bg-muted/20 p-3 space-y-3">
+                {st.team.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Equipe cadastrada pelo fornecedor</p>
+                    {st.team.map(m => (
+                      <div key={m.id} className="flex items-center gap-2">
+                        <Avatar person={m.person} size={28} />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium truncate">{m.person.name} <span className="font-normal text-muted-foreground">· {m.role}</span></p>
+                          <p className="text-[11px] text-muted-foreground">{m.person.cpf ? formatCpf(m.person.cpf) : 'sem CPF'}{m.person.whatsapp ? ` · ${formatWhatsapp(m.person.whatsapp)}` : ''}</p>
+                        </div>
+                        {!m.person.photoUrl && <span className="text-[10px] text-amber-700">sem foto</span>}
+                        {m.checkedInAt && <CheckCircle2 size={12} className="text-green-600" />}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {st.questionCount > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Checklist {st.checklistSubmittedAt ? `· enviado ${shortDate(st.checklistSubmittedAt)}` : '· não enviado'}
+                    </p>
+                    {st.checklist.map(q => (
+                      <div key={q.id} className="text-xs">
+                        <span className="text-muted-foreground">{q.text}{q.required ? ' *' : ''}: </span>
+                        <span className="font-medium">{fmtAnswer(q.answer)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            </div>
+            );
+          })}
         </div>
       )}
 
@@ -498,13 +631,9 @@ export default function EventProfessionalsTab({ eventId }: Props) {
         <AddProfessionalModal
           eventId={eventId}
           onClose={() => setShowModal(false)}
-          onSaved={professional => {
-            setProfessionals(prev => {
-              const exists = prev.find(x => x.personId === professional.personId);
-              if (exists) return prev.map(x => x.personId === professional.personId ? professional : x);
-              return [...prev, professional];
-            });
+          onSaved={() => {
             setShowModal(false);
+            load();
           }}
         />
       )}

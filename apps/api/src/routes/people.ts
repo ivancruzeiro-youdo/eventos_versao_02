@@ -7,6 +7,7 @@ import { prisma } from '../server.js';
 import { requireAuth } from '../middleware/auth.js';
 import { uploadBufferToS3, s3Client, getS3Bucket } from '../lib/s3.js';
 import { registrarPessoaUserp } from '../services/userp-pessoas.js';
+import { autoInviteSupplier } from '../lib/supplier-portal.js';
 
 function cpfValid(digits: string): boolean {
   if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
@@ -35,6 +36,7 @@ const memberBody = z.object({
 const professionalBody = z.object({
   personId: z.string().uuid(),
   role: z.string().min(1),
+  companyName: z.string().trim().max(120).optional().nullable(),
 });
 
 export async function peopleRoutes(app: FastifyInstance) {
@@ -233,18 +235,24 @@ export async function peopleRoutes(app: FastifyInstance) {
   app.post('/events/:eventId/professionals', { preHandler: requireAuth }, async (request, reply) => {
     const user = (request as any).user;
     const { eventId } = request.params as { eventId: string };
-    const { personId, role } = professionalBody.parse(request.body);
+    const { personId, role, companyName } = professionalBody.parse(request.body);
 
     const person = await (prisma as any).person.findUnique({ where: { id: personId } });
     if (!person || (user.employerId && person.employerId !== user.employerId))
       return reply.status(404).send({ error: 'Pessoa não encontrada' });
 
+    const existed = await (prisma as any).eventProfessional.findUnique({ where: { eventId_personId: { eventId, personId } }, select: { id: true } });
+    const company = companyName === undefined ? undefined : (companyName?.trim() || null);
     const professional = await (prisma as any).eventProfessional.upsert({
       where: { eventId_personId: { eventId, personId } },
-      create: { eventId, personId, role },
-      update: { role },
+      create: { eventId, personId, role, companyName: company ?? null, addedBy: 'staff' },
+      update: { role, ...(company !== undefined ? { companyName: company } : {}) },
       include: { person: true },
     });
+
+    // Portal do fornecedor: convite por WhatsApp ao vincular (precisa de CPF e WhatsApp; nunca
+    // pra membro de equipe; nunca repete se já foi enviado). Não bloqueia a resposta.
+    if (!existed) autoInviteSupplier(professional.id);
 
     return reply.status(201).send({ success: true, professional });
   });

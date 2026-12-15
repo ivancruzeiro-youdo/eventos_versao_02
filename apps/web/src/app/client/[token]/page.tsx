@@ -984,7 +984,7 @@ function FornecedoresTab({ token, jwt }: { token: string; jwt: string }) {
   const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ name: '', whatsapp: '', role: '' });
+  const [form, setForm] = useState({ name: '', whatsapp: '', role: '', cpf: '', companyName: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -1002,15 +1002,17 @@ function FornecedoresTab({ token, jwt }: { token: string; jwt: string }) {
     setError('');
     if (!form.name.trim()) { setError('Informe o nome'); return; }
     if (!form.role.trim()) { setError('Informe a função'); return; }
+    if (form.cpf.replace(/\D/g, '').length !== 11) { setError('Informe o CPF do responsável'); return; }
+    if (form.whatsapp.replace(/\D/g, '').length < 10) { setError('Informe o WhatsApp com DDD'); return; }
     setSaving(true);
     try {
       const res = await fetch(`/api/v2/client/${token}/professionals`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-client-auth': jwt },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, cpf: form.cpf.replace(/\D/g, ''), whatsapp: form.whatsapp.replace(/\D/g, '') }),
       });
       if (res.ok) {
-        setForm({ name: '', whatsapp: '', role: '' });
+        setForm({ name: '', whatsapp: '', role: '', cpf: '', companyName: '' });
         setShowForm(false);
         load();
       } else {
@@ -1025,7 +1027,7 @@ function FornecedoresTab({ token, jwt }: { token: string; jwt: string }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-gray-500">Fotógrafos, músicos, DJs e outros prestadores do seu evento.</p>
+        <p className="text-sm text-gray-500">Fotógrafos, músicos, DJs e outros prestadores do seu evento. Cada fornecedor recebe pelo WhatsApp o acesso ao Portal do Fornecedor, com horários, endereço, regras do espaço e o cadastro da equipe.</p>
         <button
           onClick={() => setShowForm(v => !v)}
           className="flex items-center gap-1.5 px-3 py-2 bg-primary text-primary-foreground rounded-lg text-sm font-medium shrink-0"
@@ -1042,11 +1044,15 @@ function FornecedoresTab({ token, jwt }: { token: string; jwt: string }) {
           </div>
           {error && <p className="text-sm text-red-600">{error}</p>}
           <div className="grid grid-cols-2 gap-3">
-            <input autoFocus placeholder="Nome *" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+            <input autoFocus placeholder="Nome completo do responsável *" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
               className="col-span-2 px-3 py-2 border rounded-lg text-sm bg-white" />
             <input placeholder="Função * (ex: Fotógrafo, DJ)" value={form.role} onChange={e => setForm(f => ({ ...f, role: e.target.value }))}
               className="col-span-2 px-3 py-2 border rounded-lg text-sm bg-white" />
-            <input placeholder="WhatsApp" value={form.whatsapp} onChange={e => setForm(f => ({ ...f, whatsapp: e.target.value }))}
+            <input placeholder="CPF do responsável *" inputMode="numeric" value={form.cpf} onChange={e => setForm(f => ({ ...f, cpf: e.target.value }))}
+              className="col-span-2 sm:col-span-1 px-3 py-2 border rounded-lg text-sm bg-white" />
+            <input placeholder="WhatsApp com DDD *" inputMode="tel" value={form.whatsapp} onChange={e => setForm(f => ({ ...f, whatsapp: e.target.value }))}
+              className="col-span-2 sm:col-span-1 px-3 py-2 border rounded-lg text-sm bg-white" />
+            <input placeholder="Empresa (opcional)" value={form.companyName} onChange={e => setForm(f => ({ ...f, companyName: e.target.value }))}
               className="col-span-2 px-3 py-2 border rounded-lg text-sm bg-white" />
           </div>
           <div className="flex gap-2">

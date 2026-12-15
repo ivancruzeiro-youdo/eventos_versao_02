@@ -6,6 +6,8 @@ import { mediaTypeFromMime, MAX_SIZE_BYTES, formatMb } from './event-media.js';
 import { DEFAULT_PLAYLIST_NAME, getPlaylistPublicName, parsePlaylistId } from '../lib/spotify.js';
 import { getFloorPlanUrl } from './layout.js';
 import { mergeServiceWindows } from '../lib/service-windows.js';
+import { loadEventRules } from '../lib/event-rules.js';
+import { autoInviteSupplier, cpfValid, onlyDigits } from '../lib/supplier-portal.js';
 
 async function getClientSession(app: FastifyInstance, request: any, reply: any) {
   const auth = request.headers['x-client-auth'] as string | undefined;
@@ -29,25 +31,6 @@ async function getClientSession(app: FastifyInstance, request: any, reply: any) 
   }
 }
 
-
-// Regras do evento: junta as regras vinculadas a todos os espaços e mostra cada uma UMA vez
-// (a mesma regra vinculada a 2 lounges aparece com os dois nomes), na ordem do 1º espaço que a tem.
-async function loadEventRules(eventId: string) {
-  const eventVenues = await prisma.eventVenue.findMany({
-    where: { eventId },
-    include: { venue: { select: { id: true, name: true, ruleLinks: { orderBy: { order: 'asc' }, include: { rule: { select: { id: true, text: true } } } } } as any } },
-    orderBy: { id: 'asc' },
-  });
-  const byRule = new Map<string, { id: string; text: string; venues: { id: string; name: string }[] }>();
-  for (const ev of eventVenues as any[]) {
-    for (const l of ev.venue.ruleLinks) {
-      const cur: { id: string; text: string; venues: { id: string; name: string }[] } = byRule.get(l.rule.id) ?? { id: l.rule.id, text: l.rule.text, venues: [] };
-      if (!cur.venues.some(v => v.id === ev.venue.id)) cur.venues.push({ id: ev.venue.id, name: ev.venue.name });
-      byRule.set(l.rule.id, cur);
-    }
-  }
-  return [...byRule.values()];
-}
 
 export async function clientRoutes(app: FastifyInstance) {
   // Auth: verify reservation number and return session JWT
@@ -473,7 +456,7 @@ export async function clientRoutes(app: FastifyInstance) {
     if (!session) return;
 
     const professionals = await (prisma as any).eventProfessional.findMany({
-      where: { eventId: session.eventId },
+      where: { eventId: session.eventId, responsibleId: null }, // membros de equipe ficam com o fornecedor
       include: { person: { select: { id: true, name: true, whatsapp: true } } },
       orderBy: { createdAt: 'asc' },
     });
@@ -485,26 +468,38 @@ export async function clientRoutes(app: FastifyInstance) {
   app.post('/client/:token/professionals', async (request, reply) => {
     const session = await getClientSession(app, request, reply);
     if (!session) return;
-    const { name, whatsapp, role } = request.body as { name?: string; whatsapp?: string; role?: string };
+    const { name, whatsapp, role, cpf, companyName } = request.body as { name?: string; whatsapp?: string; role?: string; cpf?: string; companyName?: string };
 
     if (!name?.trim()) return reply.status(400).send({ error: 'Nome obrigatório' });
     if (!role?.trim()) return reply.status(400).send({ error: 'Função obrigatória' });
+    // CPF e WhatsApp: o fornecedor entra no Portal do Fornecedor com o CPF e recebe o convite e o
+    // código de acesso pelo WhatsApp.
+    const cpfDigits = onlyDigits(cpf);
+    if (!cpfValid(cpfDigits)) return reply.status(400).send({ error: 'Informe um CPF válido do responsável pelo fornecedor.' });
+    const phone = onlyDigits(whatsapp);
+    if (phone.length < 10) return reply.status(400).send({ error: 'Informe o WhatsApp com DDD.' });
 
     const event = await prisma.event.findUnique({ where: { id: session.eventId }, select: { employerId: true } });
     if (!event) return reply.status(404).send({ error: 'Evento não encontrado' });
 
-    const person = await (prisma as any).person.create({
-      data: {
-        name: name.trim(),
-        whatsapp: whatsapp?.replace(/\D/g, '') || null,
-        employerId: event.employerId,
-      },
-    });
+    // Mesma pessoa (CPF) já cadastrada: reaproveita o cadastro em vez de duplicar.
+    let person = await (prisma as any).person.findFirst({ where: { employerId: event.employerId, cpf: cpfDigits } });
+    if (!person) {
+      person = await (prisma as any).person.create({
+        data: { name: name.trim(), cpf: cpfDigits, whatsapp: phone, employerId: event.employerId },
+      });
+    } else if (!person.whatsapp) {
+      person = await (prisma as any).person.update({ where: { id: person.id }, data: { whatsapp: phone } });
+    }
+
+    const already = await (prisma as any).eventProfessional.findUnique({ where: { eventId_personId: { eventId: session.eventId, personId: person.id } } });
+    if (already) return reply.status(409).send({ error: 'Este fornecedor já está cadastrado no evento.' });
 
     const professional = await (prisma as any).eventProfessional.create({
-      data: { eventId: session.eventId, personId: person.id, role: role.trim() },
+      data: { eventId: session.eventId, personId: person.id, role: role.trim(), companyName: companyName?.trim() || null, addedBy: 'client' },
       include: { person: { select: { id: true, name: true, whatsapp: true } } },
     });
+    autoInviteSupplier(professional.id);
 
     return reply.status(201).send({ success: true, professional });
   });

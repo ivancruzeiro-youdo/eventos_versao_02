@@ -6,6 +6,7 @@ import Link from 'next/link';
 import Layout from '@/components/Layout';
 import RulesLibrary from '@/components/RulesLibrary';
 import QuestionsLibrary from '@/components/QuestionsLibrary';
+import SupplierQuestionsLibrary from '@/components/SupplierQuestionsLibrary';
 import { venuesApi } from '@/lib/api';
 import { MapPin, Plus, Download, RefreshCw, X, Search } from 'lucide-react';
 
@@ -34,7 +35,7 @@ interface PreviewVenue {
 
 export default function VenuesPage() {
   const router = useRouter();
-  const [tab, setTab] = useState<'locais' | 'perguntas' | 'regras'>('locais');
+  const [tab, setTab] = useState<'locais' | 'perguntas' | 'regras' | 'fornecedor'>('locais');
   const [venues, setVenues] = useState<Venue[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -257,7 +258,7 @@ export default function VenuesPage() {
       </div>
 
       <div className="flex gap-1 border-b mb-6">
-        {([['locais', 'Locais'], ['perguntas', 'Perguntas'], ['regras', 'Regras']] as const).map(([id, label]) => (
+        {([['locais', 'Locais'], ['perguntas', 'Perguntas'], ['regras', 'Regras'], ['fornecedor', 'Checklist do fornecedor']] as const).map(([id, label]) => (
           <button key={id} onClick={() => setTab(id)}
             className={`px-4 py-2 text-sm font-medium -mb-px border-b-2 transition ${tab === id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
             {label}
@@ -265,7 +266,7 @@ export default function VenuesPage() {
         ))}
       </div>
 
-      {tab === 'regras' ? <RulesLibrary /> : tab === 'perguntas' ? <QuestionsLibrary /> : (
+      {tab === 'fornecedor' ? <SupplierQuestionsLibrary /> : tab === 'regras' ? <RulesLibrary /> : tab === 'perguntas' ? <QuestionsLibrary /> : (
       <div className="bg-card rounded-lg border shadow-sm">
         <div className="p-6">
           {loading ? (

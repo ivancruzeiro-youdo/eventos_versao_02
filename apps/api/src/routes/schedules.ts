@@ -14,6 +14,7 @@ const createScheduleSchema = z.object({
   fileId: z.string().nullable().optional(),
   alarmMinutesBefore: z.number().int().min(0).max(1440).nullable().optional(),
   alarmMessage: z.string().max(500).nullable().optional(),
+  visibleToSuppliers: z.boolean().optional(),
 });
 
 const updateScheduleSchema = createScheduleSchema.partial();
@@ -233,6 +234,7 @@ export async function scheduleRoutes(app: FastifyInstance) {
         fileId: data.fileId,
         alarmMinutesBefore: data.alarmMinutesBefore ?? null,
         alarmMessage: data.alarmMessage?.trim() || null,
+        visibleToSuppliers: data.visibleToSuppliers ?? false,
       },
       include: { ...scheduleInclude, team: { select: { id: true, name: true } } },
     });
@@ -311,6 +313,7 @@ export async function scheduleRoutes(app: FastifyInstance) {
     const alarmChanged = newAlarm !== current.alarmMinutesBefore || newAlarmMsg !== current.alarmMessage;
     const startChanged = !!data.startAt && startAt.getTime() !== current.startAt.getTime();
     if (alarmChanged) changes.push(newAlarm == null ? 'alarme removido' : `alarme: ${alarmLabel(newAlarm)}`);
+    if (data.visibleToSuppliers !== undefined && data.visibleToSuppliers !== (current as any).visibleToSuppliers) changes.push(data.visibleToSuppliers ? 'visível para fornecedores' : 'oculta dos fornecedores');
 
     const schedule = await prisma.eventSchedule.update({
       where: { id },
@@ -323,6 +326,7 @@ export async function scheduleRoutes(app: FastifyInstance) {
         ...(data.fileId !== undefined && { fileId: data.fileId }),
         ...(data.alarmMinutesBefore !== undefined && { alarmMinutesBefore: data.alarmMinutesBefore }),
         ...(data.alarmMessage !== undefined && { alarmMessage: data.alarmMessage?.trim() || null }),
+        ...(data.visibleToSuppliers !== undefined && { visibleToSuppliers: data.visibleToSuppliers }),
         ...((newAlarm !== current.alarmMinutesBefore || startChanged) && { alarmSentAt: null }),
       },
       include: scheduleInclude,
