@@ -75,6 +75,7 @@ app.get('/health', async () => {
     status: 'ok',
     timestamp: new Date().toISOString(),
     version: '2.0.0',
+    commit: process.env.GIT_SHA || null,
   };
 });
 
@@ -233,8 +234,16 @@ const start = async () => {
     const { startMediaRetentionWorker } = await import('./workers/media-retention.js');
     startMediaRetentionWorker((msg) => app.log.info(msg));
 
-    const { startContractSyncScheduler } = await import('./workers/contract-sync.js');
-    startContractSyncScheduler(app, (msg) => app.log.info(msg));
+    // Trava contra código velho/config faltando (lib/boot-guard.ts): com problema, o sync
+    // automático de contratos não liga — foi ele que estragou eventos no incidente de 17/12.
+    const { bootGuard } = await import('./lib/boot-guard.js');
+    const bootOk = await bootGuard(prisma, (msg) => app.log.info(msg)).catch((e: any) => { app.log.error(`boot-guard falhou: ${e.message}`); return true; });
+    if (bootOk) {
+      const { startContractSyncScheduler } = await import('./workers/contract-sync.js');
+      startContractSyncScheduler(app, (msg) => app.log.info(msg));
+    } else {
+      app.log.error('contract-sync: NÃO iniciado — boot-guard encontrou problema (ver api_boot_alert no AuditLog).');
+    }
 
     const { startAcessoSyncScheduler } = await import('./workers/acesso-sync.js');
     startAcessoSyncScheduler((msg) => app.log.info(msg));

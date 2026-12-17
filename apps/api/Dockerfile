@@ -25,6 +25,11 @@ COPY packages/config ./packages/config
 # Generate Prisma client
 RUN pnpm --filter @youdo/db db:generate
 
+# Commit gravado na imagem (scripts/deploy.sh passa --build-arg GIT_SHA). A API compara com o
+# último deploy registrado ao subir (lib/boot-guard.ts) e expõe em /health.
+ARG GIT_SHA=""
+ENV GIT_SHA=$GIT_SHA
+
 EXPOSE 3001
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
