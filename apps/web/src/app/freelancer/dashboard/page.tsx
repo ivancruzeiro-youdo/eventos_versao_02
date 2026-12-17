@@ -98,6 +98,10 @@ export default function FreelancerDashboardPage() {
   const [calendarMonth, setCalendarMonth] = useState(new Date());
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [selectedVaga, setSelectedVaga] = useState<Vaga | null>(null);
+  // Termo da vaga: antes de candidatar, mostra o(s) termo(s) que faltam aceitar.
+  const [termsModal, setTermsModal] = useState<{ slotId: string; terms: { id: string; title: string; content: string; version: number }[] } | null>(null);
+  const [termsChecked, setTermsChecked] = useState(false);
+  const [applying, setApplying] = useState(false);
   const [loading, setLoading] = useState(true);
   const [noServices, setNoServices] = useState(false);
 
@@ -137,11 +141,29 @@ export default function FreelancerDashboardPage() {
 
   async function handleApply(slotId: string) {
     try {
-      await freelancerApi.apply(slotId);
+      const { terms } = await freelancerApi.jobTerms(slotId);
+      if (terms && terms.length > 0) {
+        setTermsChecked(false);
+        setTermsModal({ slotId, terms });
+        return;
+      }
+      await doApply(slotId, []);
+    } catch (err: any) {
+      alert(err.message);
+    }
+  }
+
+  async function doApply(slotId: string, acceptedTermIds: string[]) {
+    setApplying(true);
+    try {
+      await freelancerApi.apply(slotId, acceptedTermIds);
+      setTermsModal(null);
       await loadData();
       setSelectedVaga(null);
     } catch (err: any) {
       alert(err.message);
+    } finally {
+      setApplying(false);
     }
   }
 
@@ -493,6 +515,40 @@ export default function FreelancerDashboardPage() {
               </button>
               <div className="flex-1 flex justify-end">
                 {renderApplyControl(selectedVaga, 'lg')}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {termsModal && (
+        <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/60 px-0 sm:px-4" onClick={() => !applying && setTermsModal(null)}>
+          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
+            <div className="px-5 pt-5 pb-3 border-b">
+              <p className="text-lg font-bold text-gray-900">Termo da vaga</p>
+              <p className="text-sm text-gray-500">Leia com atenção antes de se candidatar.</p>
+            </div>
+            <div className="px-5 py-4 overflow-y-auto space-y-5">
+              {termsModal.terms.map(t => (
+                <div key={t.id}>
+                  <p className="font-semibold text-gray-900">{t.title} <span className="text-xs font-normal text-gray-400">· versão {t.version}</span></p>
+                  <p className="mt-2 text-sm text-gray-700 whitespace-pre-line leading-relaxed">{t.content}</p>
+                </div>
+              ))}
+            </div>
+            <div className="px-5 pt-3 pb-5 border-t space-y-3">
+              <label className="flex items-start gap-3 text-sm text-gray-800 cursor-pointer">
+                <input type="checkbox" className="mt-0.5 h-5 w-5 accent-[#1a1f2e]" checked={termsChecked} onChange={e => setTermsChecked(e.target.checked)} />
+                <span>Li e aceito {termsModal.terms.length > 1 ? 'os termos acima' : 'o termo acima'}.</span>
+              </label>
+              <div className="flex gap-2">
+                <button className="flex-1 py-3 rounded-xl border text-gray-700 font-medium" disabled={applying} onClick={() => setTermsModal(null)}>Voltar</button>
+                <button
+                  className="flex-1 py-3 rounded-xl bg-[#1a1f2e] text-white font-semibold disabled:opacity-40"
+                  disabled={!termsChecked || applying}
+                  onClick={() => doApply(termsModal.slotId, termsModal.terms.map(t => t.id))}
+                >
+                  {applying ? 'Enviando…' : 'Aceitar e candidatar'}
+                </button>
               </div>
             </div>
           </div>

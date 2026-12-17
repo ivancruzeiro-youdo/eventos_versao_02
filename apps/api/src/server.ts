@@ -48,6 +48,7 @@ import { aiChatRoutes } from './routes/ai-chat.js';
 import { kitchenDisplayRoutes } from './routes/kitchen-display.js';
 import { kitchenVoiceRoutes } from './routes/kitchen-voice.js';
 import { degustacaoRoutes } from './routes/degustacoes.js';
+import { vagaTermRoutes } from './routes/vaga-terms.js';
 
 const logger = pino({
   transport: {
@@ -186,6 +187,7 @@ const start = async () => {
     await app.register(eventRoutes, { prefix: '/api/v2/events' });
     await app.register(guestRoutes, { prefix: '/api/v2' });
     await app.register(freelancerRoutes, { prefix: '/api/v2' });
+    await app.register(vagaTermRoutes, { prefix: '/api/v2' });
     await app.register(planRoutes, { prefix: '/api/v2' });
     await app.register(fileRoutes, { prefix: '/api/v2' });
     await app.register(npsRoutes, { prefix: '/api/v2' });

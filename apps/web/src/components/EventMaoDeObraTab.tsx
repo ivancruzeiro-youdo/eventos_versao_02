@@ -60,6 +60,8 @@ interface Application {
     phone: string | null;
     strikeCount: number;
   };
+  // Aceite do termo da vaga (versão ativa do termo geral + do cargo). null = nenhum termo exigido.
+  terms?: { required: number; accepted: number; lastAcceptedAt: string | null } | null;
 }
 
 interface Props {
@@ -698,7 +700,22 @@ export default function EventMaoDeObraTab({ eventId, eventStartAt }: Props) {
                                 {app.freelancer.name.charAt(0).toUpperCase()}
                               </div>
                               <div className="flex-1 min-w-0">
-                                <p className="text-sm font-medium">{app.freelancer.name}</p>
+                                <p className="text-sm font-medium flex items-center gap-2">
+                                  {app.freelancer.name}
+                                  {app.terms && app.terms.required > 0 && (
+                                    app.terms.accepted >= app.terms.required ? (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-100 text-green-700 font-medium"
+                                        title={app.terms.lastAcceptedAt ? `Aceito em ${new Date(app.terms.lastAcceptedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}` : undefined}>
+                                        Termo aceito
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 font-medium"
+                                        title="Não aceitou a versão atual do termo (candidatura anterior ao termo, aprovada pela equipe ou termo atualizado depois)">
+                                        Termo pendente
+                                      </span>
+                                    )
+                                  )}
+                                </p>
                                 <div className="flex items-center gap-3 mt-0.5 flex-wrap">
                                   {app.freelancer.phone && (
                                     <span className="flex items-center gap-1 text-xs text-muted-foreground">

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { pendingTermsFor, termStatusForApplications } from '../lib/vaga-terms.js';
 import { z } from 'zod';
 import { prisma } from '../server.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
@@ -538,6 +539,14 @@ export async function freelancerRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'Você já se candidatou para esta vaga' });
     }
 
+    // Termo de aceite (geral + do cargo, versão ativa): sem aceitar, não se candidata.
+    const pendingTerms = await pendingTermsFor(prisma, user.id, slot.serviceId);
+    const acceptedIds = new Set<string>(Array.isArray((request.body as any)?.acceptedTermIds) ? (request.body as any).acceptedTermIds : []);
+    const missingTerms = pendingTerms.filter((t: any) => !acceptedIds.has(t.id));
+    if (missingTerms.length > 0) {
+      return reply.status(428).send({ error: 'Para se candidatar, leia e aceite o termo da vaga.', code: 'TERMS_REQUIRED', terms: missingTerms });
+    }
+
     // Bloqueia sobreposição de turno E descanso menor que 10h corridas entre o fim de um e o
     // início do outro (findRestConflict cobre os dois casos numa única checagem).
     if (slot.startAt && slot.endAt) {
@@ -585,6 +594,19 @@ export async function freelancerRoutes(app: FastifyInstance) {
         return reply.status(409).send({ error: 'Esta vaga acabou de ser preenchida por outro freelancer.' });
       }
       throw err;
+    }
+
+    // Registra o aceite do termo (uma vez por versão por pessoa).
+    if (pendingTerms.length > 0) {
+      const ip = (request.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || request.ip || null;
+      const ua = (request.headers['user-agent'] as string) || null;
+      for (const t of pendingTerms) {
+        await (prisma as any).vagaTermAcceptance.upsert({
+          where: { termId_freelancerId: { termId: t.id, freelancerId: user.id } },
+          create: { termId: t.id, freelancerId: user.id, applicationId: application.id, ip, userAgent: ua },
+          update: {},
+        }).catch((err: any) => console.error(`[freelancers] falha ao registrar aceite do termo ${t.id}:`, err.message));
+      }
     }
 
     // Concede acesso físico assim que aprovado (fire-and-forget)
@@ -848,7 +870,8 @@ export async function freelancerRoutes(app: FastifyInstance) {
       orderBy: { appliedAt: 'desc' },
     });
 
-    return { success: true, applications };
+    const termStatus = await termStatusForApplications(prisma, applications.map((a: any) => ({ id: a.id, freelancerId: a.freelancerId, role: a.role })));
+    return { success: true, applications: applications.map((a: any) => ({ ...a, terms: termStatus.get(a.id) ?? null })) };
   });
 
   // Vagas excedidas do evento (mais aprovados que vagas) — ver computeSlotOverflow.

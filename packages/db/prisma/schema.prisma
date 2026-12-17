@@ -2460,3 +2460,36 @@ model EventServiceRemoval {
 
   @@unique([eventId, serviceId])
 }
+
+// Termo de aceite das vagas de freelancer. serviceId nulo = termo geral (vale pra toda vaga);
+// preenchido = termo do cargo. Cada publicação é uma VERSÃO nova (linha nova) e desativa a
+// anterior do mesmo escopo — quem aceitou a versão antiga aceita de novo na próxima candidatura.
+model VagaTerm {
+  id            String   @id @default(uuid())
+  serviceId     String?
+  version       Int
+  title         String
+  content       String
+  active        Boolean  @default(true)
+  createdByName String?
+  createdAt     DateTime @default(now())
+
+  acceptances VagaTermAcceptance[]
+
+  @@index([serviceId, active])
+}
+
+model VagaTermAcceptance {
+  id            String   @id @default(uuid())
+  termId        String
+  freelancerId  String
+  applicationId String?
+  ip            String?
+  userAgent     String?
+  acceptedAt    DateTime @default(now())
+
+  term VagaTerm @relation(fields: [termId], references: [id], onDelete: Cascade)
+
+  @@unique([termId, freelancerId])
+  @@index([freelancerId])
+}

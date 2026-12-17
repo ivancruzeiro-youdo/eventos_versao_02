@@ -84,6 +84,7 @@ const adminGroups = [
       { name: 'Relatórios', href: '/admin/reports' },
       { name: 'Logs', href: '/admin/audit-log' },
       { name: 'Acessos por Serviço', href: '/admin/acessos' },
+      { name: 'Termo das Vagas', href: '/admin/vaga-terms' },
       { name: 'Elementos de Layout', href: '/admin/layout-elements' },
     ],
   },
