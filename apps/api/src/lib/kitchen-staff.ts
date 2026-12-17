@@ -75,9 +75,13 @@ export async function ensureKitchenStaff(db: any, eventId: string): Promise<Kitc
   for (const e of sameDay) totalPeople += e.id === eventId ? thisPeople : await abPeople(db, e.id);
   const needed = loucaNeeded(totalPeople);
 
+  // Vaga de Louça apagada à mão neste evento: não recria (alteração manual manda sobre o automático).
+  const removed = await db.eventServiceRemoval.findUnique({ where: { eventId_serviceId: { eventId, serviceId: louca.id } } }).catch(() => null);
+  if (removed) return { action: 'skipped', reason: 'vaga de Louça apagada à mão neste evento' };
+
   const existingRows = await db.eventService.findMany({
     where: { serviceId: louca.id, status: 'active', eventId: { in: sameDay.map((e: any) => e.id) } },
-    select: { id: true, eventId: true, maxSlots: true },
+    select: { id: true, eventId: true, maxSlots: true, manualEditedAt: true },
   });
   const existing = existingRows.reduce((n: number, r: any) => n + r.maxSlots, 0);
   const missing = needed - existing;
@@ -86,6 +90,8 @@ export async function ensureKitchenStaff(db: any, eventId: string): Promise<Kitc
   const end = new Date(event.teardownAt ?? event.startAt);
   const start = new Date(end.getTime() - LOUCA_SHIFT_HOURS * 3600_000);
   const mine = existingRows.find((r: any) => r.eventId === eventId);
+  // Vaga de Louça ajustada à mão neste evento: não mexe.
+  if (mine?.manualEditedAt) return { action: 'skipped', reason: 'vaga de Louça ajustada à mão', needed, existing };
   if (mine) {
     await db.eventService.update({ where: { id: mine.id }, data: { maxSlots: mine.maxSlots + missing } });
   } else {

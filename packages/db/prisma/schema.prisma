@@ -197,6 +197,7 @@ model Event {
   giftEntries  GiftEntry[]
   professionals EventProfessional[]
   services     EventService[]
+  serviceRemovals EventServiceRemoval[]
   plan         EventPlan?
   briefing     Briefing?
   checklists   EventChecklist[]
@@ -944,6 +945,12 @@ model EventService {
   // escolher quem sai (ver /events/:id/slot-overflow). Só esses casos pedem decisão: vaga
   // desatualizada pra menos, por si só, não indica que alguém deva sair.
   overflowSince DateTime?
+  // Alteração manual (nº de vagas, horário, valor) manda sobre o sync: com manualEditedAt
+  // preenchido o sync NUNCA mexe no maxSlots — só avisa em comentário quando o contrato mudar
+  // (syncSuggestedSlots guarda o último valor que o contrato pediu, pra não avisar todo dia).
+  manualEditedAt     DateTime?
+  manualEditedByName String?
+  syncSuggestedSlots Int?
   createdAt    DateTime  @default(now())
 
   event           Event                   @relation(fields: [eventId], references: [id], onDelete: Cascade)
@@ -2434,4 +2441,22 @@ model AiKnowledge {
   id        String   @id @default(uuid())
   fact      String   @db.Text
   createdAt DateTime @default(now())
+}
+
+// Vaga apagada à mão: o sync não recria vaga desse cargo no evento (antes recriava no dia
+// seguinte — ex.: Responsável de salão da INVASIVE em 16/12/2026). Recriar a vaga à mão apaga o
+// registro. lastNoticeSlots: último nº de vagas que o contrato pedia quando o sync avisou.
+model EventServiceRemoval {
+  id              String   @id @default(uuid())
+  eventId         String
+  serviceId       String
+  maxSlots        Int
+  removedById     String?
+  removedByName   String?
+  lastNoticeSlots Int?
+  createdAt       DateTime @default(now())
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, serviceId])
 }

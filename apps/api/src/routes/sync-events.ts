@@ -33,7 +33,36 @@ const QUANTITY_SYNC_MIN_GAP_MS = 10 * 60 * 1000;
 // freelancers já aprovados, o sync não mexe em ninguém — marca overflowSince e o operador
 // escolhe quem sai (GET/POST /events/:id/slot-overflow). A marca some sozinha quando deixa de
 // haver excesso (alguém removido ou vaga voltou a subir).
+// Vaga apagada à mão (EventServiceRemoval): o sync não recria. Avisa uma vez por número pedido.
+async function skipRemovedService(eventId: string, serviceId: string, maxSlots: number): Promise<boolean> {
+  const rem = await (prisma as any).eventServiceRemoval.findUnique({ where: { eventId_serviceId: { eventId, serviceId } } });
+  if (!rem) return false;
+  if (rem.lastNoticeSlots !== maxSlots) {
+    await (prisma as any).eventServiceRemoval.update({ where: { id: rem.id }, data: { lastNoticeSlots: maxSlots } });
+    const svc = await (prisma as any).freelancerService.findUnique({ where: { id: serviceId }, select: { name: true } });
+    await (prisma as any).eventComment.create({ data: { eventId, userId: null, isSystem: true,
+      content: `Sincronização UERP — o contrato pede ${maxSlots} vaga(s) de ${svc?.name ?? 'cargo'}, mas essa vaga foi apagada à mão${rem.removedByName ? ` por ${rem.removedByName}` : ''}. Não foi recriada; se precisar, crie de novo na aba Mão de Obra.` } });
+  }
+  return true;
+}
+
 async function applyMaxSlots(existingSvc: any, newMax: number): Promise<void> {
+  // Alteração manual manda: vaga com nº de vagas/horário/valor mexido à mão nunca é sobrescrita.
+  // Só avisa (uma vez por mudança do contrato) quando o contrato passa a pedir outro número.
+  if (existingSvc.manualEditedAt) {
+    if (existingSvc.syncSuggestedSlots !== newMax) {
+      await (prisma as any).eventService.update({ where: { id: existingSvc.id }, data: { syncSuggestedSlots: newMax } });
+      if (newMax !== existingSvc.maxSlots) {
+        const svc = await (prisma as any).freelancerService.findUnique({ where: { id: existingSvc.serviceId }, select: { name: true } });
+        await (prisma as any).eventComment.create({ data: { eventId: existingSvc.eventId, userId: null, isSystem: true,
+          content: `Sincronização UERP — o contrato agora pede ${newMax} vaga(s) de ${svc?.name ?? 'cargo'}, mas a vaga foi ajustada à mão${existingSvc.manualEditedByName ? ` por ${existingSvc.manualEditedByName}` : ''} para ${existingSvc.maxSlots}. Mantido o ajuste manual; para seguir o contrato, use "Voltar a seguir o contrato" na vaga.` } });
+      }
+    }
+    return;
+  }
+  if (existingSvc.syncSuggestedSlots !== newMax) {
+    await (prisma as any).eventService.update({ where: { id: existingSvc.id }, data: { syncSuggestedSlots: newMax } });
+  }
   let overflowSince: Date | null = existingSvc.overflowSince ?? null;
   if (newMax < existingSvc.maxSlots || overflowSince) {
     const svc = await (prisma as any).freelancerService.findUnique({ where: { id: existingSvc.serviceId }, select: { name: true } });
@@ -1133,6 +1162,7 @@ export async function syncEventsRoutes(app: FastifyInstance) {
                 // Update maxSlots only — preserve all operator-entered data
                 await applyMaxSlots(existingSvc, alloc.maxSlots);
               } else {
+                if (await skipRemovedService(eventId, alloc.serviceId, alloc.maxSlots)) continue;
                 const svcData = await (prisma as any).freelancerService.findUnique({ where: { id: alloc.serviceId } });
                 if (!svcData) {
                   console.error(`[sync-events] FreelancerService ${alloc.serviceId} não encontrado ao criar EventService pro item "${item.name}" (evento ${eventId}) — vaga será criada com valorPorHora=0 e horário padrão -60/+60min. Verifique se o serviço foi renomeado/excluído.`);
@@ -1574,6 +1604,7 @@ export async function syncEventsRoutes(app: FastifyInstance) {
                 if (existingSvc) {
                   await applyMaxSlots(existingSvc, alloc.maxSlots);
                 } else {
+                  if (await skipRemovedService(eventId, alloc.serviceId, alloc.maxSlots)) continue;
                   const svcData = await (prisma as any).freelancerService.findUnique({ where: { id: alloc.serviceId } });
                   const startOffset: number = svcData?.startOffsetMinutes ?? -60;
                   const endOffset: number = svcData?.endOffsetMinutes ?? 60;

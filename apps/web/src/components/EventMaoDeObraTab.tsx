@@ -41,6 +41,9 @@ interface EventService {
   endAt: string | null;
   notes: string | null;
   status: string;
+  manualEditedAt?: string | null;
+  manualEditedByName?: string | null;
+  syncSuggestedSlots?: number | null;
   files: ServiceFile[];
   linkedChecklists: { serviceId: string; checklistId: string; checklist: ServiceChecklist }[];
 }
@@ -322,8 +325,19 @@ export default function EventMaoDeObraTab({ eventId, eventStartAt }: Props) {
   }
 
   async function remove(id: string) {
-    if (!confirm('Remover esta vaga do evento?')) return;
+    if (!confirm('Remover esta vaga do evento?\n\nA sincronização com a Userp não vai recriá-la. Se precisar dela de novo, crie aqui na aba Mão de Obra.')) return;
     await fetch(`/api/v2/events/${eventId}/services/${id}`, { method: 'DELETE', credentials: 'include' });
+    await load();
+  }
+
+  // Tira a marca de "ajustada à mão": a próxima sincronização volta a ajustar o nº de vagas pelo contrato.
+  async function followContract(svc: EventService) {
+    const sug = svc.syncSuggestedSlots;
+    if (!confirm(`Voltar a seguir o contrato nesta vaga?${sug != null && sug !== svc.maxSlots ? `\n\nO contrato pede ${sug} vaga(s) (hoje: ${svc.maxSlots}). A próxima sincronização ajusta.` : ''}`)) return;
+    await fetch(`/api/v2/events/${eventId}/services/${svc.id}`, {
+      method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ followContract: true }),
+    });
     await load();
   }
 
@@ -599,12 +613,26 @@ export default function EventMaoDeObraTab({ eventId, eventStartAt }: Props) {
                     <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${STATUS_COLORS[svc.status] || 'bg-muted text-muted-foreground'}`}>
                       {STATUS_LABELS[svc.status] || svc.status}
                     </span>
+                    {svc.manualEditedAt && (
+                      <span
+                        className="text-xs px-2 py-0.5 rounded-full font-medium bg-indigo-100 text-indigo-700"
+                        title={`Ajustada à mão${svc.manualEditedByName ? ` por ${svc.manualEditedByName}` : ''} em ${new Date(svc.manualEditedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}. A sincronização com a Userp não altera esta vaga.`}
+                      >
+                        Ajustada à mão{svc.syncSuggestedSlots != null && svc.syncSuggestedSlots !== svc.maxSlots ? ` · contrato pede ${svc.syncSuggestedSlots}` : ''}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
                     <button onClick={() => openEdit(svc)}
                       className="p-1.5 rounded hover:bg-muted transition text-muted-foreground hover:text-foreground">
                       <Pencil size={14} />
                     </button>
+                    {svc.manualEditedAt && (
+                      <button onClick={() => followContract(svc)} title="Voltar a seguir o contrato"
+                        className="text-xs px-2 py-1 rounded hover:bg-muted transition text-muted-foreground hover:text-foreground whitespace-nowrap">
+                        Seguir contrato
+                      </button>
+                    )}
                     <button onClick={() => remove(svc.id)}
                       className="p-1.5 rounded hover:bg-destructive/10 transition text-muted-foreground hover:text-destructive">
                       <Trash2 size={14} />

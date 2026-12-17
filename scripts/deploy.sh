@@ -74,7 +74,7 @@ preflight() {
 # Registra no AuditLog qual commit foi pra produção — a API confere isso ao subir (lib/boot-guard.ts).
 record_deploy() {
   local component="$1" who
-  who=$(git -C "$ROOT" config user.name | tr -cd '[:alnum:] ._-')
+  who=$( (git -C "$ROOT" config user.name || whoami) | tr -cd "[:alnum:] ._-")
   $SSH $EC2 "docker exec -i EVENTOS_V2-postgres sh -c 'psql -U \$POSTGRES_USER -d \$POSTGRES_DB -q -v ON_ERROR_STOP=1'" <<SQL
 INSERT INTO "AuditLog" (id, action, "entityType", "entityId", after, "createdAt")
 VALUES (gen_random_uuid()::text, '${component}_deploy', 'System', '${component}',

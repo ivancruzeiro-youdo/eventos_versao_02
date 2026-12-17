@@ -8,6 +8,14 @@ import { applyVenueActivityTemplates } from '../lib/venue-activity-templates.js'
 import { registrarCheckinsUserp } from '../services/userp-checkin.js';
 import { cancelEventVagas } from '../lib/event-vagas.js';
 
+// Nome de quem fez a alteração manual (o JWT só traz id/e-mail).
+async function manualEditorName(request: any): Promise<string | null> {
+  const sub = request?.user?.sub;
+  if (!sub) return null;
+  const u = await (prisma as any).user.findUnique({ where: { id: sub }, select: { name: true, email: true } }).catch(() => null);
+  return u?.name || u?.email || null;
+}
+
 const createEventSchema = z.object({
   name: z.string().min(1),
   publicName: z.string().min(1, 'Campo obrigatório'),
@@ -443,6 +451,7 @@ export async function eventRoutes(app: FastifyInstance) {
     const { id: eventId } = request.params as { id: string };
     const { serviceId, maxSlots, valuePerHour, startAt, endAt, notes, status } = request.body as any;
     if (!serviceId) return reply.status(400).send({ error: 'serviceId obrigatório.' });
+    const editor = await manualEditorName(request);
     const svc = await (prisma as any).eventService.create({
       data: {
         eventId,
@@ -453,9 +462,14 @@ export async function eventRoutes(app: FastifyInstance) {
         endAt: endAt ? new Date(endAt) : null,
         notes: notes ?? null,
         status: status ?? 'active',
+        // vaga criada à mão também é alteração manual: o sync não mexe no nº de vagas dela
+        manualEditedAt: new Date(),
+        manualEditedByName: editor,
       },
       include: { service: true },
     });
+    // recriou à mão uma vaga que tinha sido apagada → o cargo volta a existir no evento
+    await (prisma as any).eventServiceRemoval.deleteMany({ where: { eventId, serviceId } });
     return reply.status(201).send({ success: true, service: svc });
   });
 
@@ -463,6 +477,22 @@ export async function eventRoutes(app: FastifyInstance) {
   app.patch('/:id/services/:svcId', { preHandler: requireAuth }, async (request, reply) => {
     const { svcId } = request.params as { id: string; svcId: string };
     const data = request.body as any;
+    const current = await (prisma as any).eventService.findUnique({ where: { id: svcId } });
+    if (!current) return reply.status(404).send({ error: 'Vaga não encontrada.' });
+    // "Voltar a seguir o contrato": tira a marca de alteração manual; o próximo sync ajusta.
+    if (data.followContract === true) {
+      const updated = await (prisma as any).eventService.update({
+        where: { id: svcId }, data: { manualEditedAt: null, manualEditedByName: null }, include: { service: true },
+      });
+      return { success: true, service: updated };
+    }
+    const sameTime = (a: Date | null, b: any) => (a ? a.getTime() : null) === (b ? new Date(b).getTime() : null);
+    const touched =
+      (data.maxSlots !== undefined && Number(data.maxSlots) !== current.maxSlots) ||
+      (data.valuePerHour !== undefined && Number(data.valuePerHour) !== current.valuePerHour) ||
+      (data.startAt && !sameTime(current.startAt, data.startAt)) ||
+      (data.endAt && !sameTime(current.endAt, data.endAt));
+    const editor = touched ? await manualEditorName(request) : null;
     const updated = await (prisma as any).eventService.update({
       where: { id: svcId },
       data: {
@@ -472,6 +502,8 @@ export async function eventRoutes(app: FastifyInstance) {
         endAt: data.endAt ? new Date(data.endAt) : undefined,
         notes: data.notes,
         status: data.status,
+        // alteração manual de nº de vagas/horário/valor manda sobre o sync (ver applyMaxSlots)
+        ...(touched ? { manualEditedAt: new Date(), manualEditedByName: editor } : {}),
       },
       include: { service: true },
     });
@@ -480,8 +512,24 @@ export async function eventRoutes(app: FastifyInstance) {
 
   // Delete event service
   app.delete('/:id/services/:svcId', { preHandler: requireAuth }, async (request, reply) => {
-    const { svcId } = request.params as { id: string; svcId: string };
+    const { id: eventId, svcId } = request.params as { id: string; svcId: string };
+    const svc = await (prisma as any).eventService.findUnique({ where: { id: svcId }, include: { service: { select: { name: true } } } });
+    if (!svc) return { success: true };
+    const user = (request as any).user;
+    const editor = await manualEditorName(request);
     await (prisma as any).eventService.delete({ where: { id: svcId } });
+    // Apagada à mão = o sync não recria (antes recriava no dia seguinte). Só registra se não
+    // sobrou outra vaga do mesmo cargo no evento.
+    const others = await (prisma as any).eventService.count({ where: { eventId: svc.eventId, serviceId: svc.serviceId } });
+    if (others === 0) {
+      await (prisma as any).eventServiceRemoval.upsert({
+        where: { eventId_serviceId: { eventId: svc.eventId, serviceId: svc.serviceId } },
+        create: { eventId: svc.eventId, serviceId: svc.serviceId, maxSlots: svc.maxSlots, removedById: user?.sub ?? null, removedByName: editor },
+        update: { maxSlots: svc.maxSlots, removedById: user?.sub ?? null, removedByName: editor, lastNoticeSlots: null, createdAt: new Date() },
+      });
+    }
+    await (prisma as any).eventComment.create({ data: { eventId: svc.eventId, userId: null, isSystem: true,
+      content: `Vaga de ${svc.service?.name ?? 'cargo'} (${svc.maxSlots} vaga(s)) apagada por ${editor ?? 'operador'}. A sincronização com a Userp não vai recriá-la.` } }).catch(() => undefined);
     return { success: true };
   });
 
