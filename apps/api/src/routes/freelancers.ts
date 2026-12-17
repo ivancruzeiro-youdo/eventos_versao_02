@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { pendingTermsFor, termStatusForApplications } from '../lib/vaga-terms.js';
+import { requiredTermsFor, opportunityConditions, termStatusForApplications } from '../lib/vaga-terms.js';
 import { z } from 'zod';
 import { prisma } from '../server.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
@@ -539,8 +539,8 @@ export async function freelancerRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'Você já se candidatou para esta vaga' });
     }
 
-    // Termo de aceite (geral + do cargo, versão ativa): sem aceitar, não se candidata.
-    const pendingTerms = await pendingTermsFor(prisma, user.id, slot.serviceId);
+    // Termo de aceite (geral + do cargo, versão ativa): aceite a CADA candidatura, sem ele não se candidata.
+    const pendingTerms = await requiredTermsFor(prisma, slot.serviceId);
     const acceptedIds = new Set<string>(Array.isArray((request.body as any)?.acceptedTermIds) ? (request.body as any).acceptedTermIds : []);
     const missingTerms = pendingTerms.filter((t: any) => !acceptedIds.has(t.id));
     if (missingTerms.length > 0) {
@@ -596,15 +596,14 @@ export async function freelancerRoutes(app: FastifyInstance) {
       throw err;
     }
 
-    // Registra o aceite do termo (uma vez por versão por pessoa).
+    // Registra o aceite do termo nesta candidatura, com o retrato das condições da vaga.
     if (pendingTerms.length > 0) {
       const ip = (request.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || request.ip || null;
       const ua = (request.headers['user-agent'] as string) || null;
+      const conditions = await opportunityConditions(prisma, slot.id).catch(() => null);
       for (const t of pendingTerms) {
-        await (prisma as any).vagaTermAcceptance.upsert({
-          where: { termId_freelancerId: { termId: t.id, freelancerId: user.id } },
-          create: { termId: t.id, freelancerId: user.id, applicationId: application.id, ip, userAgent: ua },
-          update: {},
+        await (prisma as any).vagaTermAcceptance.create({
+          data: { termId: t.id, freelancerId: user.id, applicationId: application.id, conditions: conditions ? JSON.parse(JSON.stringify(conditions)) : undefined, ip, userAgent: ua },
         }).catch((err: any) => console.error(`[freelancers] falha ao registrar aceite do termo ${t.id}:`, err.message));
       }
     }

@@ -710,7 +710,7 @@ export default function EventMaoDeObraTab({ eventId, eventStartAt }: Props) {
                                       </span>
                                     ) : (
                                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 font-medium"
-                                        title="Não aceitou a versão atual do termo (candidatura anterior ao termo, aprovada pela equipe ou termo atualizado depois)">
+                                        title="Sem aceite do termo nesta candidatura (feita antes do termo existir ou escalada pela equipe)">
                                         Termo pendente
                                       </span>
                                     )

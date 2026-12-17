@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../server.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
-import { pendingTermsFor } from '../lib/vaga-terms.js';
+import { requiredTermsFor, opportunityConditions } from '../lib/vaga-terms.js';
 
 const publishSchema = z.object({
   serviceId: z.string().nullable().optional(),
@@ -52,13 +52,14 @@ export async function vagaTermRoutes(app: FastifyInstance) {
     return { success: true };
   });
 
-  // Freelancer: termos que faltam aceitar pra se candidatar a esta vaga.
+  // Freelancer: termo(s) a aceitar nesta candidatura + condições da oportunidade.
   app.get('/freelancer/jobs/:jobId/terms', { preHandler: requireAuth }, async (request, reply) => {
     const user = (request as any).user;
     if (user.role !== 'freelancer') return reply.status(403).send({ error: 'Freelancer access only' });
     const { jobId } = request.params as { jobId: string };
-    const slot = await prisma.eventService.findUnique({ where: { id: jobId }, select: { serviceId: true } });
+    const slot = await prisma.eventService.findUnique({ where: { id: jobId }, select: { id: true, serviceId: true } });
     if (!slot) return reply.status(404).send({ error: 'Vaga não encontrada' });
-    return { success: true, terms: await pendingTermsFor(prisma, user.id, slot.serviceId) };
+    const terms = await requiredTermsFor(prisma, slot.serviceId);
+    return { success: true, terms, conditions: terms.length ? await opportunityConditions(prisma, slot.id) : null };
   });
 }

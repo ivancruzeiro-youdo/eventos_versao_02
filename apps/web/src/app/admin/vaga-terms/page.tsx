@@ -84,8 +84,8 @@ export default function AdminVagaTermsPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground mb-1">Termo das Vagas</h1>
           <p className="text-muted-foreground text-sm max-w-2xl">
-            O freelancer só consegue se candidatar depois de marcar &quot;Li e aceito&quot;. O termo geral vale para todas as vagas;
-            o termo de um cargo é exigido junto com o geral. Publicar uma versão nova pede o aceite de novo na próxima candidatura.
+            O freelancer só consegue se candidatar depois de marcar &quot;Li e aceito&quot; — em toda candidatura, com as condições da vaga
+            (função, local, período e remuneração) gravadas junto do aceite. O termo geral vale para todas as vagas; o de um cargo é exigido junto com o geral.
           </p>
         </div>
       </div>
@@ -150,7 +150,7 @@ export default function AdminVagaTermsPage() {
                 <span className="text-muted-foreground text-xs">Texto do termo (o freelancer lê exatamente isto)</span>
                 <textarea className="mt-1 w-full border rounded-md px-3 py-2 bg-background min-h-[320px] font-[inherit] leading-relaxed" value={editing.content} onChange={e => setEditing({ ...editing, content: e.target.value })} />
               </label>
-              <p className="text-xs text-muted-foreground">Ao publicar, esta vira a versão exigida e a anterior deixa de valer: quem aceitou a anterior vai aceitar esta na próxima candidatura.</p>
+              <p className="text-xs text-muted-foreground">Ao publicar, esta vira a versão exigida a partir da próxima candidatura; os aceites anteriores continuam guardados com a versão que foi aceita.</p>
             </div>
             <div className="px-5 py-3 border-t flex justify-end gap-2">
               <button onClick={() => setEditing(null)} disabled={saving} className="px-4 py-2 text-sm rounded border">Cancelar</button>

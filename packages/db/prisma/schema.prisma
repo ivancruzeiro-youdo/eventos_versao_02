@@ -2479,17 +2479,21 @@ model VagaTerm {
   @@index([serviceId, active])
 }
 
+// Um aceite POR CANDIDATURA (o termo diz que cada oportunidade é uma contratação independente e
+// que o aceite fica associado à oportunidade): guarda o retrato das condições da vaga no momento.
 model VagaTermAcceptance {
   id            String   @id @default(uuid())
   termId        String
   freelancerId  String
   applicationId String?
+  conditions    Json?
   ip            String?
   userAgent     String?
   acceptedAt    DateTime @default(now())
 
   term VagaTerm @relation(fields: [termId], references: [id], onDelete: Cascade)
 
-  @@unique([termId, freelancerId])
+  @@index([termId])
   @@index([freelancerId])
+  @@index([applicationId])
 }

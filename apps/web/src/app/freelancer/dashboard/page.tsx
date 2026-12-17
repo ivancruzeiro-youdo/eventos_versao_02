@@ -99,7 +99,11 @@ export default function FreelancerDashboardPage() {
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [selectedVaga, setSelectedVaga] = useState<Vaga | null>(null);
   // Termo da vaga: antes de candidatar, mostra o(s) termo(s) que faltam aceitar.
-  const [termsModal, setTermsModal] = useState<{ slotId: string; terms: { id: string; title: string; content: string; version: number }[] } | null>(null);
+  const [termsModal, setTermsModal] = useState<{
+    slotId: string;
+    terms: { id: string; title: string; content: string; version: number }[];
+    conditions: { event: string; role: string; startLabel: string | null; endLabel: string | null; hours: number | null; valuePerHour: number; total: number | null; venues: string[] } | null;
+  } | null>(null);
   const [termsChecked, setTermsChecked] = useState(false);
   const [applying, setApplying] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -141,10 +145,10 @@ export default function FreelancerDashboardPage() {
 
   async function handleApply(slotId: string) {
     try {
-      const { terms } = await freelancerApi.jobTerms(slotId);
+      const { terms, conditions } = await freelancerApi.jobTerms(slotId);
       if (terms && terms.length > 0) {
         setTermsChecked(false);
-        setTermsModal({ slotId, terms });
+        setTermsModal({ slotId, terms, conditions: conditions ?? null });
         return;
       }
       await doApply(slotId, []);
@@ -528,6 +532,21 @@ export default function FreelancerDashboardPage() {
               <p className="text-sm text-gray-500">Leia com atenção antes de se candidatar.</p>
             </div>
             <div className="px-5 py-4 overflow-y-auto space-y-5">
+              {termsModal.conditions && (
+                <div className="rounded-xl bg-gray-50 border px-4 py-3 text-sm text-gray-800 space-y-1">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Condições desta oportunidade</p>
+                  <p><span className="text-gray-500">Função:</span> <strong>{termsModal.conditions.role}</strong></p>
+                  <p><span className="text-gray-500">Evento:</span> {termsModal.conditions.event}</p>
+                  {termsModal.conditions.venues.length > 0 && <p><span className="text-gray-500">Local:</span> {termsModal.conditions.venues.join(' · ')}</p>}
+                  {termsModal.conditions.startLabel && (
+                    <p><span className="text-gray-500">Período:</span> {termsModal.conditions.startLabel} até {termsModal.conditions.endLabel}{termsModal.conditions.hours != null ? ` (${termsModal.conditions.hours.toLocaleString('pt-BR')}h)` : ''}</p>
+                  )}
+                  <p>
+                    <span className="text-gray-500">Remuneração:</span> R$ {termsModal.conditions.valuePerHour.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}/h
+                    {termsModal.conditions.total != null && <> · <strong>total R$ {termsModal.conditions.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</strong></>}
+                  </p>
+                </div>
+              )}
               {termsModal.terms.map(t => (
                 <div key={t.id}>
                   <p className="font-semibold text-gray-900">{t.title} <span className="text-xs font-normal text-gray-400">· versão {t.version}</span></p>
