@@ -33,11 +33,27 @@
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- Video playback uses LibVLC (bundled decoders: HEVC/H.265, H.264, MOV, MKV...) instead of
+         WPF's MediaElement, which depends on the codecs installed on each PC (HEVC videos from
+         iPhones played as a black screen). The libvlc folder is content, so it has to be
+         bundled into the single .exe and extracted at startup. -->
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <VlcWindowsX86Enabled>false</VlcWindowsX86Enabled>
+    <VlcWindowsArm64Enabled>false</VlcWindowsArm64Enabled>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- Presigned S3 URLs are plain HTTPS GETs — no extra AWS SDK dependency needed. -->
+    <PackageReference Include="LibVLCSharp" Version="3.10.2" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Only what local-file playback needs: no streaming/recording/lua/visualizations. -->
+    <VlcWindowsX64IncludeFiles Include="libvlc.dll;libvlccore.dll;plugins\%2A%2A" />
+    <VlcWindowsX64ExcludeFiles Include="plugins\access_output\%2A%2A;plugins\stream_out\%2A%2A;plugins\visualization\%2A%2A;plugins\services_discovery\%2A%2A;plugins\gui\%2A%2A;plugins\lua\%2A%2A" />
   </ItemGroup>
 
   <ItemGroup>

@@ -16,7 +16,35 @@ const EXT_MIME: Record<string, string> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
   mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', m4v: 'video/mp4',
   mp3: 'audio/mpeg', wav: 'audio/wav',
+  heic: 'image/heic', heif: 'image/heif', avif: 'image/avif', tif: 'image/tiff', tiff: 'image/tiff',
+  mkv: 'video/x-matroska', avi: 'video/x-msvideo',
 };
+
+// Fotos que o app do painel (Windows) abre em qualquer PC. Vídeo de qualquer formato funciona
+// (o app usa decodificadores próprios), mas foto é aberta pelo Windows: WebP/AVIF/TIFF dependem
+// do PC e HEIC (iPhone) não abre sem extensão paga — por isso essas são convertidas para JPG
+// aqui no navegador antes de enviar. Se o navegador também não conseguir abrir (HEIC no
+// Chrome/Edge), o arquivo é recusado com orientação, em vez de virar tela preta no evento.
+const PANEL_SAFE_IMAGES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/bmp']);
+
+async function toJpeg(file: File): Promise<File> {
+  const bmp = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas');
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bmp, 0, 0);
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.92));
+    if (!blob) throw new Error('toBlob');
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } finally {
+    bmp.close();
+  }
+}
 export function mimeOf(file: File): string {
   if (file.type) return file.type;
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
@@ -67,9 +95,24 @@ export async function uploadPlan(plan: UploadPlan, folder: string | null, cb: Up
   let sent = 0;
   const total = plan.ok.length;
   for (let i = 0; i < total; i++) {
-    const { file, mime } = plan.ok[i];
+    let { file, mime } = plan.ok[i];
     const prefix = total > 1 ? `Enviando ${i + 1} de ${total}` : 'Enviando';
     cb.onProgress(`${prefix}: ${file.name}`);
+    if (plan.ok[i].kind === 'image' && !PANEL_SAFE_IMAGES.has(mime)) {
+      try {
+        file = await toJpeg(file);
+        mime = 'image/jpeg';
+      } catch {
+        const heic = /heic|heif/i.test(mime) || /\.(heic|heif)$/i.test(file.name);
+        plan.skipped.push({
+          name: file.name,
+          reason: heic
+            ? 'foto HEIC do iPhone — envie em JPG (no iPhone: Ajustes › Câmera › Formatos › Mais compatível) ou envie pelo Safari'
+            : 'formato de foto não suportado — envie em JPG ou PNG',
+        });
+        continue;
+      }
+    }
     try {
       const pre = await cb.presign({ filename: file.name, mimeType: mime, sizeBytes: file.size });
       if (!pre.ok) throw new Error((await pre.json().catch(() => ({}))).error || 'presign');

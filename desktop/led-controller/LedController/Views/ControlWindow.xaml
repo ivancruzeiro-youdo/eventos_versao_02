@@ -357,8 +357,8 @@
                                    Foreground="{StaticResource MutedTextBrush}" HorizontalAlignment="Center"
                                    VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Width="240"/>
                         <Image x:Name="PreviewImage" Stretch="Uniform" Visibility="Collapsed"/>
-                        <MediaElement x:Name="PreviewVideo" Stretch="Uniform" Visibility="Collapsed"
-                                      LoadedBehavior="Manual" UnloadedBehavior="Manual" ScrubbingEnabled="False"/>
+                        <!-- Muted LibVLC preview (Services/VlcVideo.cs), same decoder as the panel. -->
+                        <Image x:Name="PreviewVideo" Stretch="Uniform" Visibility="Collapsed"/>
                     </Grid>
                 </DockPanel>
             </Border>

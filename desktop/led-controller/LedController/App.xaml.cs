@@ -20,6 +20,25 @@ public partial class App : Application
 
         base.OnStartup(e);
 
+        // Diagnostic: YouDoLedController.exe --testar-video "C:\pasta\video.mp4" [--loop]
+        // Opens the panel window (windowed) and plays the file with the same engine as a show,
+        // without pairing/sync — to check that a given file plays on a given PC.
+        var testIdx = Array.IndexOf(e.Args, "--testar-video");
+        if (testIdx >= 0 && testIdx + 1 < e.Args.Length)
+        {
+            var file = e.Args[testIdx + 1];
+            var win = new DisplayWindow
+            {
+                Width = 960, Height = 540, WindowStyle = WindowStyle.SingleBorderWindow, Topmost = false,
+                Title = "Teste de vídeo — " + System.IO.Path.GetFileName(file),
+                LoopSingleVideo = e.Args.Contains("--loop"),
+            };
+            win.PlaybackFailed += name => System.Windows.MessageBox.Show("Não foi possível reproduzir: " + name, "Teste de vídeo");
+            win.Show();
+            win.PlayVideo(file);
+            return;
+        }
+
         var config = DeviceConfigStore.Load();
         var deviceAuth = config != null ? DeviceConfigStore.DecryptDeviceAuth(config) : null;
 

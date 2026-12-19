@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using LedController.Models;
+using LedController.Services;
 using Point = System.Windows.Point;
 using Size = System.Windows.Size;
 
@@ -21,6 +22,7 @@ public partial class DisplayWindow : Window
     private System.Windows.Forms.Screen? _targetScreen;
     private bool _fillMode;
     private Size? _videoNaturalSize;
+    private readonly VlcVideo _video;
 
     // Folder slideshow state (PlaySlideshow): images stay on screen for _slideDuration,
     // videos play to the end; after the last item it starts over — loops until the operator
@@ -39,27 +41,37 @@ public partial class DisplayWindow : Window
     /// <summary>When on, a single video sent from the control window rewinds and plays again at the end.</summary>
     public bool LoopSingleVideo { get; set; }
 
+    /// <summary>A video/audio file sent to the panel couldn't be played (file name).</summary>
+    public event Action<string>? PlaybackFailed;
+
+    /// <summary>A folder item couldn't be played and was skipped (file name). The panel itself
+    /// never shows an error — the loop just moves on; only the operator screen is told.</summary>
+    public event Action<string>? SlideSkipped;
+
     public DisplayWindow()
     {
         InitializeComponent();
-        VideoDisplay.MediaOpened += (_, _) =>
+        _video = new VlcVideo(VideoDisplay);
+        _video.SizeChanged += () =>
         {
-            _videoNaturalSize = new Size(VideoDisplay.NaturalVideoWidth, VideoDisplay.NaturalVideoHeight);
+            _videoNaturalSize = _video.NaturalSize;
             ApplyZoom(VideoDisplay, _videoNaturalSize);
-            _consecutiveFailures = 0;
         };
-        VideoDisplay.MediaEnded += (_, _) =>
+        _video.Opened += () => _consecutiveFailures = 0;
+        _video.Ended += () =>
         {
             if (IsSlideshowRunning) { NextSlide(); return; }
-            if (LoopSingleVideo && VideoDisplay.Visibility == Visibility.Visible)
-            {
-                VideoDisplay.Position = TimeSpan.Zero;
-                VideoDisplay.Play();
-            }
+            if (LoopSingleVideo && VideoDisplay.Visibility == Visibility.Visible) _video.Restart();
         };
-        VideoDisplay.MediaFailed += (_, _) => { if (IsSlideshowRunning) SlideFailed(); };
+        _video.Failed += () =>
+        {
+            if (IsSlideshowRunning) { SlideFailed(); return; }
+            var name = System.IO.Path.GetFileName(_video.CurrentPath ?? "");
+            ShowIdle();
+            PlaybackFailed?.Invoke(name);
+        };
         _slideTimer.Tick += (_, _) => { _slideTimer.Stop(); NextSlide(); };
-        Closed += (_, _) => StopSlideshow();
+        Closed += (_, _) => { StopSlideshow(); _video.Dispose(); };
     }
 
     /// <summary>
@@ -98,11 +110,14 @@ public partial class DisplayWindow : Window
     // spinning forever on a broken folder.
     private void SlideFailed()
     {
+        if (!IsSlideshowRunning) return;
+        SlideSkipped?.Invoke(_slides[_slideIndex].Asset.Name);
         _consecutiveFailures++;
         if (_consecutiveFailures >= _slides.Count)
         {
             StopSlideshow();
             ShowIdle();
+            PlaybackFailed?.Invoke("nenhuma mídia da pasta pôde ser aberta");
             return;
         }
         NextSlide();
@@ -127,11 +142,10 @@ public partial class DisplayWindow : Window
             _slideTimer.Interval = _slideDuration;
             _slideTimer.Start();
         }
-        else if (_slides.Count == 1 && VideoDisplay.Source != null && VideoDisplay.Source.LocalPath == path && VideoDisplay.Visibility == Visibility.Visible)
+        else if (_slides.Count == 1 && _video.CurrentPath == path && VideoDisplay.Visibility == Visibility.Visible)
         {
             // Single-video folder: just rewind instead of reloading the file.
-            VideoDisplay.Position = TimeSpan.Zero;
-            VideoDisplay.Play();
+            _video.Restart();
         }
         else
         {
@@ -233,14 +247,14 @@ public partial class DisplayWindow : Window
     /// <summary>Muted state of whatever is currently playing on the panel (video or audio asset).</summary>
     public bool IsMuted
     {
-        get => VideoDisplay.IsMuted;
-        set => VideoDisplay.IsMuted = value;
+        get => _video.IsMuted;
+        set => _video.IsMuted = value;
     }
 
     public void ShowIdle()
     {
         StopSlideshow();
-        VideoDisplay.Stop();
+        _video.Stop();
         VideoDisplay.Visibility = Visibility.Collapsed;
         ImageDisplay.Visibility = Visibility.Collapsed;
         LogoDisplay.Visibility = Visibility.Collapsed;
@@ -251,7 +265,7 @@ public partial class DisplayWindow : Window
     public void ShowBlack()
     {
         StopSlideshow();
-        VideoDisplay.Stop();
+        _video.Stop();
         VideoDisplay.Visibility = Visibility.Collapsed;
         ImageDisplay.Visibility = Visibility.Collapsed;
         IdleText.Visibility = Visibility.Collapsed;
@@ -262,7 +276,7 @@ public partial class DisplayWindow : Window
     public void ShowLogo()
     {
         StopSlideshow();
-        VideoDisplay.Stop();
+        _video.Stop();
         VideoDisplay.Visibility = Visibility.Collapsed;
         ImageDisplay.Visibility = Visibility.Collapsed;
         IdleText.Visibility = Visibility.Collapsed;
@@ -278,7 +292,7 @@ public partial class DisplayWindow : Window
     private void ShowImageCore(string localFilePath)
     {
         var bitmap = LoadBitmap(localFilePath);
-        VideoDisplay.Stop();
+        _video.Stop();
         VideoDisplay.Visibility = Visibility.Collapsed;
         IdleText.Visibility = Visibility.Collapsed;
         LogoDisplay.Visibility = Visibility.Collapsed;
@@ -302,9 +316,8 @@ public partial class DisplayWindow : Window
 
         _videoNaturalSize = null;
         VideoDisplay.RenderTransform = Transform.Identity;
-        VideoDisplay.Source = new Uri(localFilePath, UriKind.Absolute);
         VideoDisplay.Visibility = Visibility.Visible;
-        VideoDisplay.Play();
+        _video.Play(localFilePath);
     }
 
     public void ShowAsset(MediaAssetDto asset, string localFilePath)
@@ -313,18 +326,23 @@ public partial class DisplayWindow : Window
         switch (asset.MediaType)
         {
             case "image":
-                ShowImage(localFilePath);
+                // A photo Windows can't decode (e.g. HEIC sent before the web started
+                // converting it) must never take the app down mid-show.
+                try { ShowImage(localFilePath); }
+                catch
+                {
+                    ShowIdle();
+                    PlaybackFailed?.Invoke(System.IO.Path.GetFileName(localFilePath));
+                }
                 break;
             case "video":
                 PlayVideo(localFilePath);
                 break;
             case "audio":
                 // Audio-only content has nothing to show on the panel itself — keep the
-                // idle slate and just play sound via VideoDisplay (MediaElement handles
-                // audio-only files fine, it simply renders no video frame).
+                // idle slate and just play the sound (no video frames are produced).
                 ShowIdle();
-                VideoDisplay.Source = new Uri(localFilePath, UriKind.Absolute);
-                VideoDisplay.Play();
+                _video.Play(localFilePath);
                 break;
         }
     }

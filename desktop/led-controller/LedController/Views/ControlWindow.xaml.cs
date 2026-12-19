@@ -31,6 +31,8 @@ public partial class ControlWindow : Window
     private List<PlaylistEntry> _entries = new();
     private string? _previewKey; // entry currently previewed — avoids restarting the preview on every sync
     private string? _syncProgress;
+    private readonly SortedSet<string> _skippedInLoop = new(); // folder items that failed to open (shown only here)
+    private readonly VlcVideo _preview;
     private static readonly int[] SlideSecondsOptions = { 3, 5, 8, 10, 15, 20, 30 };
 
     private static string EntryKey(PlaylistEntry e) => e.IsFolder ? "folder:" + e.Name : "asset:" + e.Asset!.Id;
@@ -58,6 +60,19 @@ public partial class ControlWindow : Window
             UpdateOfflineStatus();
         });
 
+        // Preview decodes with the same engine as the panel, so "plays in the preview" means
+        // "will play on the panel". Smaller frames: it's a thumbnail-sized view.
+        _preview = new VlcVideo(PreviewVideo, 960, 540) { IsMuted = true };
+        _preview.Ended += () => { if (PreviewVideo.Visibility == Visibility.Visible) _preview.Restart(); };
+        _preview.Failed += () =>
+        {
+            PreviewVideo.Visibility = Visibility.Collapsed;
+            PreviewIdleText.Text = "⚠ Este arquivo não pôde ser aberto (arquivo corrompido ou incompleto). Reenvie a mídia.";
+            PreviewIdleText.Visibility = Visibility.Visible;
+            SendToDisplayButton.IsEnabled = false;
+        };
+        Closed += (_, _) => _preview.Dispose();
+
         SlideDurationSelector.ItemsSource = SlideSecondsOptions;
         SlideDurationSelector.ItemStringFormat = "{0} s";
         SlideDurationSelector.SelectedItem = 8;
@@ -72,6 +87,12 @@ public partial class ControlWindow : Window
     private void HookDisplayClosed()
     {
         _display.SlideChanged += OnSlideChanged;
+        _display.SlideSkipped += name => Dispatcher.BeginInvoke(() => _skippedInLoop.Add(name));
+        _display.PlaybackFailed += name =>
+        {
+            ClearLive();
+            AudioStatusText.Text = $"⚠ Não foi possível reproduzir no painel: {name}";
+        };
         _display.Closed += (_, _) =>
         {
             _displayClosed = true;
@@ -94,7 +115,9 @@ public partial class ControlWindow : Window
         {
             if (_sentFolder == null) return;
             var mute = _muted ? " · 🔇 mudo" : "";
-            AudioStatusText.Text = $"🔁 Loop \"{_sentFolder.Name}\": {index + 1} de {total} — {name}{mute}";
+            var skipped = _skippedInLoop.Count == 0 ? ""
+                : $"\n⚠ {_skippedInLoop.Count} mídia(s) pulada(s) por não abrir: {string.Join(", ", _skippedInLoop.Take(3))}{(_skippedInLoop.Count > 3 ? "…" : "")}";
+            AudioStatusText.Text = $"🔁 Loop \"{_sentFolder.Name}\": {index + 1} de {total} — {name}{mute}{skipped}";
         });
     }
 
@@ -243,9 +266,10 @@ public partial class ControlWindow : Window
 
     private void ShowPreviewIdle()
     {
-        PreviewVideo.Stop();
+        _preview.Stop();
         PreviewVideo.Visibility = Visibility.Collapsed;
         PreviewImage.Visibility = Visibility.Collapsed;
+        PreviewIdleText.Text = "Selecione uma mídia à esquerda para pré-visualizar";
         PreviewIdleText.Visibility = Visibility.Visible;
     }
 
@@ -256,7 +280,7 @@ public partial class ControlWindow : Window
 
         if (asset.MediaType == "image")
         {
-            PreviewVideo.Stop();
+            _preview.Stop();
             PreviewVideo.Visibility = Visibility.Collapsed;
             try
             {
@@ -278,10 +302,8 @@ public partial class ControlWindow : Window
             // Video and audio-only assets both use the preview MediaElement, always muted —
             // this preview is just to confirm the right file/frame, not to hear it locally.
             PreviewImage.Visibility = Visibility.Collapsed;
-            PreviewVideo.IsMuted = true;
-            PreviewVideo.Source = new Uri(path, UriKind.Absolute);
             PreviewVideo.Visibility = Visibility.Visible;
-            PreviewVideo.Play();
+            _preview.Play(path);
         }
     }
 
@@ -297,6 +319,7 @@ public partial class ControlWindow : Window
             if (items.Count == 0) return;
             _sentAsset = null;
             _sentFolder = entry;
+            _skippedInLoop.Clear();
             _display.PlaySlideshow(items, SlideDuration);
             UpdateAudioStatus();
             return;

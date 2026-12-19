@@ -21,9 +21,10 @@
         <Image x:Name="ImageDisplay" Stretch="Uniform" Visibility="Collapsed"
                HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
 
-        <MediaElement x:Name="VideoDisplay" Stretch="Uniform" Visibility="Collapsed"
-                      HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                      LoadedBehavior="Manual" UnloadedBehavior="Manual" ScrubbingEnabled="False"/>
+        <!-- Video frames decoded by LibVLC (Services/VlcVideo.cs) are painted into this Image —
+             plays HEVC/MOV/etc. regardless of the codecs installed on the PC. -->
+        <Image x:Name="VideoDisplay" Stretch="Uniform" Visibility="Collapsed"
+               HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
 
         <!-- Manual override slate — YouDO wordmark, toggled on-demand from the control
              window regardless of what's synced/selected (e.g. between shows). White
