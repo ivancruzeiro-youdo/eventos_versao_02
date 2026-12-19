@@ -62,7 +62,7 @@ public partial class ControlWindow : Window
 
         // Preview decodes with the same engine as the panel, so "plays in the preview" means
         // "will play on the panel". Smaller frames: it's a thumbnail-sized view.
-        _preview = new VlcVideo(PreviewVideo, 960, 540) { IsMuted = true };
+        _preview = new VlcVideo(PreviewVideo, 960, 540, audio: false); // preview never makes sound
         _preview.Ended += () => { if (PreviewVideo.Visibility == Visibility.Visible) _preview.Restart(); };
         _preview.Failed += () =>
         {

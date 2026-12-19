@@ -34,6 +34,7 @@ public sealed class VlcVideo : IDisposable
     private readonly MediaPlayer _player;
     private readonly int _maxWidth;
     private readonly int _maxHeight;
+    private readonly bool _audio;
 
     // Frame buffer written by VLC's video thread, copied into the bitmap on the UI thread.
     private readonly object _bufferLock = new();
@@ -62,8 +63,12 @@ public sealed class VlcVideo : IDisposable
 
     /// <param name="maxWidth">Frames are scaled down by VLC to fit this box — no point copying
     /// a 4K frame per tick into a panel/preview that's much smaller.</param>
-    public VlcVideo(Image target, int maxWidth = 1920, int maxHeight = 1080)
+    /// <param name="audio">false = the file is opened with no audio track at all (operator
+    /// preview): guaranteed silence, unlike Mute, which VLC only applies once the audio output
+    /// exists — so a muted preview could still leak sound for a moment while opening.</param>
+    public VlcVideo(Image target, int maxWidth = 1920, int maxHeight = 1080, bool audio = true)
     {
+        _audio = audio;
         _target = target;
         _dispatcher = target.Dispatcher;
         _maxWidth = maxWidth;
@@ -79,6 +84,9 @@ public sealed class VlcVideo : IDisposable
             _player.Mute = _muted;
             Opened?.Invoke();
         });
+        // Re-apply mute as soon as the audio stream appears (before Playing fires), so a panel
+        // that's muted doesn't blip sound at the start of a video.
+        _player.ESAdded += (_, e) => { if (e.Type == TrackType.Audio && _muted) _player.Mute = true; };
         _player.EndReached += (_, _) => _dispatcher.BeginInvoke(() => Ended?.Invoke());
         _player.EncounteredError += (_, _) => _dispatcher.BeginInvoke(() => Failed?.Invoke());
     }
@@ -112,7 +120,9 @@ public sealed class VlcVideo : IDisposable
         _path = path;
         NaturalSize = null;
         _media = new Media(Lib, new Uri(path, UriKind.Absolute));
+        if (!_audio) _media.AddOption(":no-audio");
         _player.Play(_media);
+        if (_muted) _player.Mute = true;
     }
 
     /// <summary>Starts the current file over (used for loops).</summary>
