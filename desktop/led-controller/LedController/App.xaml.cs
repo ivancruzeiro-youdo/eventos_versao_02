@@ -101,6 +101,7 @@ public partial class App : Application
         display.Show();
         display.ShowIdle();
         control.Show();
+        _syncService.Start(); // only now: the control window is subscribed to Synced
     }
 
     protected override void OnExit(ExitEventArgs e)

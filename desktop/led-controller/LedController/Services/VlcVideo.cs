@@ -46,6 +46,8 @@ public sealed class VlcVideo : IDisposable
     private Media? _media;
     private string? _path;
     private bool _muted;
+    private long _audioDelayUs;
+    private double? _pendingSeek; // seek requested after the file ended — applied once it plays again
 
     /// <summary>Video (or audio) started playing.</summary>
     public event Action? Opened;
@@ -60,6 +62,34 @@ public sealed class VlcVideo : IDisposable
     public Size? NaturalSize { get; private set; }
 
     public string? CurrentPath => _path;
+
+    /// <summary>A file is loaded (playing, paused or finished) — until Stop().</summary>
+    public bool HasMedia => _path != null && _media != null;
+    public long LengthMs => HasMedia ? _player.Length : 0;
+    public long TimeMs => HasMedia ? _player.Time : 0;
+    public bool HasEnded => _player.State == VLCState.Ended;
+
+    /// <summary>Jumps to a point of the file (0..1). Works also after it reached the end.</summary>
+    public void SeekTo(double fraction)
+    {
+        if (_media == null) return;
+        fraction = Math.Clamp(fraction, 0, 0.995);
+        if (_player.State is VLCState.Ended or VLCState.Stopped or VLCState.Error)
+        {
+            _pendingSeek = fraction;
+            _player.Stop();
+            _player.Play(_media);
+            return;
+        }
+        _player.Position = (float)fraction;
+    }
+
+    /// <summary>Holds the sound back by this much so it lines up with the (late) picture.</summary>
+    public int AudioDelayMs
+    {
+        get => (int)(_audioDelayUs / 1000);
+        set { _audioDelayUs = value * 1000L; if (_player.IsPlaying) _player.SetAudioDelay(_audioDelayUs); }
+    }
 
     /// <param name="maxWidth">Frames are scaled down by VLC to fit this box — no point copying
     /// a 4K frame per tick into a panel/preview that's much smaller.</param>
@@ -82,6 +112,8 @@ public sealed class VlcVideo : IDisposable
         _player.Playing += (_, _) => _dispatcher.BeginInvoke(() =>
         {
             _player.Mute = _muted;
+            if (_audioDelayUs != 0) _player.SetAudioDelay(_audioDelayUs);
+            if (_pendingSeek is double f) { _pendingSeek = null; _player.Position = (float)f; }
             Opened?.Invoke();
         });
         // Re-apply mute as soon as the audio stream appears (before Playing fires), so a panel
@@ -118,6 +150,7 @@ public sealed class VlcVideo : IDisposable
     {
         StopCore();
         _path = path;
+        _pendingSeek = null;
         NaturalSize = null;
         _media = new Media(Lib, new Uri(path, UriKind.Absolute));
         if (!_audio) _media.AddOption(":no-audio");

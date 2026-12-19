@@ -35,8 +35,20 @@ public class MediaSyncService : IDisposable
         _api = api;
         _deviceAuth = deviceAuth;
         _manifest = LoadManifest();
-        _timer = new Timer(async _ => await SafeSyncOnce(), null, TimeSpan.Zero, interval);
+        _interval = interval;
+        // Not started here: the first sync can answer in under a second (everything cached),
+        // and its Synced event would fire before the control window subscribed — leaving the
+        // event list empty until the next sync. App calls Start() once the windows exist.
+        _timer = new Timer(async _ => await SafeSyncOnce(), null, Timeout.InfiniteTimeSpan, interval);
     }
+
+    private readonly TimeSpan _interval;
+
+    /// <summary>Last successful sync response (null until the first one) — lets a window that
+    /// subscribes late still show the current list.</summary>
+    public SyncResponse? LastResult { get; private set; }
+
+    public void Start() => _timer.Change(TimeSpan.Zero, _interval);
 
     public async Task SafeSyncOnce()
     {
@@ -44,6 +56,7 @@ public class MediaSyncService : IDisposable
         try
         {
             var result = await _api.SyncAsync(_deviceAuth);
+            LastResult = result;
             // Show the event list right away (with "not downloaded yet" markers), then again
             // once downloads finish, so the operator isn't staring at an empty screen while a
             // large video downloads.

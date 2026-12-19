@@ -235,6 +235,15 @@
                     </StackPanel>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <!-- Lip sync: the picture reaches the LED a bit late (app compositor + LED
+                         processor), so the panel's sound is held back to match. Saved per PC. -->
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0"
+                                ToolTip="Se o som do vídeo sair antes da imagem no painel, aumente. Se sair depois, diminua. Fica salvo neste PC.">
+                        <TextBlock Text="Atraso do som:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12"
+                                   Foreground="{StaticResource MutedTextBrush}"/>
+                        <ComboBox x:Name="AudioDelaySelector" Width="92" Padding="8,6" FontSize="12"
+                                  SelectionChanged="AudioDelaySelector_SelectionChanged"/>
+                    </StackPanel>
                     <Button x:Name="ReopenDisplayButton" Content="Reabrir tela 2" Margin="8,0,0,0"
                             Style="{StaticResource ModernButton}" Background="{StaticResource SuccessBrush}"
                             IsEnabled="False" Click="ReopenDisplayButton_Click"/>
@@ -350,7 +359,35 @@
                     </Grid>
 
                     <TextBlock DockPanel.Dock="Bottom" x:Name="AudioStatusText" Text="— Nada em exibição no painel"
-                               Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,10,0,0"/>
+                               Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,10,0,0"
+                               TextWrapping="Wrap"/>
+
+                    <!-- What's playing on the panel right now: progress + click/drag to jump. Only
+                         shown while a video/audio is live on tela 2. -->
+                    <Border DockPanel.Dock="Bottom" x:Name="LiveSeekPanel" Visibility="Collapsed" Margin="0,12,0,0"
+                            Padding="12,8" CornerRadius="8" Background="#1A2A1F" BorderBrush="{StaticResource SuccessBrush}" BorderThickness="1">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="● NO PAINEL (TELA 2) — clique ou arraste para reposicionar"
+                                       FontSize="11" FontWeight="Bold" Foreground="{StaticResource SuccessBrush}" Margin="0,0,0,4"/>
+                            <TextBlock DockPanel.Dock="Right" x:Name="LiveTimeText" Text="00:00 / 00:00" FontSize="12"
+                                       VerticalAlignment="Center" Margin="10,0,0,0" FontFamily="Consolas"/>
+                            <Slider x:Name="LiveSeekSlider" Minimum="0" Maximum="1" IsMoveToPointEnabled="True"
+                                    VerticalAlignment="Center"
+                                    PreviewMouseLeftButtonDown="SeekSlider_MouseDown" PreviewMouseLeftButtonUp="LiveSeekSlider_MouseUp"
+                                    ValueChanged="SeekSlider_ValueChanged" SmallChange="0.02" LargeChange="0.1"/>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Preview progress (silent preview only — never touches the panel). -->
+                    <DockPanel DockPanel.Dock="Bottom" x:Name="PreviewSeekPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                        <TextBlock DockPanel.Dock="Right" x:Name="PreviewTimeText" Text="00:00 / 00:00" FontSize="12"
+                                   VerticalAlignment="Center" Margin="10,0,0,0" FontFamily="Consolas"
+                                   Foreground="{StaticResource MutedTextBrush}"/>
+                        <Slider x:Name="PreviewSeekSlider" Minimum="0" Maximum="1" IsMoveToPointEnabled="True"
+                                VerticalAlignment="Center"
+                                PreviewMouseLeftButtonDown="SeekSlider_MouseDown" PreviewMouseLeftButtonUp="PreviewSeekSlider_MouseUp"
+                                ValueChanged="SeekSlider_ValueChanged" SmallChange="0.02" LargeChange="0.1"/>
+                    </DockPanel>
 
                     <Grid Background="Black">
                         <TextBlock x:Name="PreviewIdleText" Text="Selecione uma mídia à esquerda para pré-visualizar"

@@ -20,9 +20,12 @@ public class DeviceConfig
 
 public static class DeviceConfigStore
 {
-    private static readonly string ConfigDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "YouDoLedController");
+    // YOUDO_LED_DATA_DIR (optional) points the app at another data folder — lets support/dev run a
+    // test session (another pairing, its own cache) without touching this PC's real one.
+    private static readonly string ConfigDir =
+        Environment.GetEnvironmentVariable("YOUDO_LED_DATA_DIR") is { Length: > 0 } custom
+            ? custom
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YouDoLedController");
 
     private static readonly string ConfigPath = Path.Combine(ConfigDir, "config.json");
 
@@ -76,6 +79,9 @@ public static class DeviceConfigStore
     {
         if (File.Exists(ConfigPath)) File.Delete(ConfigPath);
     }
+
+    /// <summary>%LOCALAPPDATA%\YouDoLedController — app data that survives updates.</summary>
+    public static string AppDataDir => ConfigDir;
 
     /// <summary>Local cache folder for downloaded media, keyed by asset id.</summary>
     public static string MediaCacheDir

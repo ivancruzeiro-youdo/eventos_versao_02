@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Windows;
-using System.Windows.Media.Imaging;
+using System.Windows.Controls;
+using System.Windows.Threading;
 using LedController.Models;
 using LedController.Services;
 using MessageBox = System.Windows.MessageBox;
@@ -33,6 +34,12 @@ public partial class ControlWindow : Window
     private string? _syncProgress;
     private readonly SortedSet<string> _skippedInLoop = new(); // folder items that failed to open (shown only here)
     private readonly VlcVideo _preview;
+    private readonly PlayerSettings _settings = PlayerSettings.Load();
+    private readonly DispatcherTimer _progressTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private Slider? _draggingSlider; // seek bar the operator is holding — not overwritten by the timer
+    private bool _updatingSliders;   // the timer is moving the bars (not the operator)
+    private int _previewToken;       // drops a background photo decode that finished after another selection
+    private static readonly int[] AudioDelayOptions = { 0, 20, 40, 60, 80, 100, 150, 200, 300 };
     private static readonly int[] SlideSecondsOptions = { 3, 5, 8, 10, 15, 20, 30 };
 
     private static string EntryKey(PlaylistEntry e) => e.IsFolder ? "folder:" + e.Name : "asset:" + e.Asset!.Id;
@@ -71,13 +78,21 @@ public partial class ControlWindow : Window
             PreviewIdleText.Visibility = Visibility.Visible;
             SendToDisplayButton.IsEnabled = false;
         };
-        Closed += (_, _) => _preview.Dispose();
+        Closed += (_, _) => { _progressTimer.Stop(); _preview.Dispose(); };
+
+        AudioDelaySelector.ItemsSource = AudioDelayOptions;
+        AudioDelaySelector.ItemStringFormat = "{0} ms";
+        AudioDelaySelector.SelectedItem = AudioDelayOptions.OrderBy(v => Math.Abs(v - _settings.AudioDelayMs)).First();
+
+        _progressTimer.Tick += (_, _) => UpdateSeekBars();
+        _progressTimer.Start();
 
         SlideDurationSelector.ItemsSource = SlideSecondsOptions;
         SlideDurationSelector.ItemStringFormat = "{0} s";
         SlideDurationSelector.SelectedItem = 8;
 
         HookDisplayClosed();
+        if (_sync.LastResult is { } last) OnSynced(last);
     }
 
     // The operator may close the panel window (e.g. to free the LED screen between
@@ -86,6 +101,7 @@ public partial class ControlWindow : Window
     // tela 2" becomes the only way back in.
     private void HookDisplayClosed()
     {
+        _display.Video.AudioDelayMs = _settings.AudioDelayMs;
         _display.SlideChanged += OnSlideChanged;
         _display.SlideSkipped += name => Dispatcher.BeginInvoke(() => _skippedInLoop.Add(name));
         _display.PlaybackFailed += name =>
@@ -266,6 +282,7 @@ public partial class ControlWindow : Window
 
     private void ShowPreviewIdle()
     {
+        _previewToken++;
         _preview.Stop();
         PreviewVideo.Visibility = Visibility.Collapsed;
         PreviewImage.Visibility = Visibility.Collapsed;
@@ -282,25 +299,28 @@ public partial class ControlWindow : Window
         {
             _preview.Stop();
             PreviewVideo.Visibility = Visibility.Collapsed;
-            try
+            // Decoded off the UI thread: a 10 MB photo took 0.1–0.3 s and froze the video
+            // playing on tela 2 meanwhile (the same thread paints the panel's frames).
+            var token = ++_previewToken;
+            Task.Run(() => ImageLoader.Load(path, 1600)).ContinueWith(t =>
             {
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad; // don't keep the cache file locked
-                bmp.UriSource = new Uri(path, UriKind.Absolute);
-                bmp.EndInit();
-                PreviewImage.Source = bmp;
+                if (token != _previewToken) return; // operator already picked something else
+                if (t.IsFaulted)
+                {
+                    ShowPreviewIdle();
+                    PreviewIdleText.Text = "⚠ Esta foto não pôde ser aberta (formato não suportado ou arquivo corrompido). Reenvie em JPG.";
+                    SendToDisplayButton.IsEnabled = false;
+                    return;
+                }
+                PreviewImage.Source = t.Result;
                 PreviewImage.Visibility = Visibility.Visible;
-            }
-            catch
-            {
-                ShowPreviewIdle();
-            }
+            }, TaskScheduler.FromCurrentSynchronizationContext());
         }
         else
         {
             // Video and audio-only assets both use the preview MediaElement, always muted —
             // this preview is just to confirm the right file/frame, not to hear it locally.
+            _previewToken++;
             PreviewImage.Visibility = Visibility.Collapsed;
             PreviewVideo.Visibility = Visibility.Visible;
             _preview.Play(path);
@@ -340,6 +360,78 @@ public partial class ControlWindow : Window
         LoopVideoButton.Content = _loopVideo ? "🔁 Repetir vídeo: sim" : "🔁 Repetir vídeo: não";
         if (!_displayClosed) _display.LoopSingleVideo = _loopVideo;
         UpdateAudioStatus();
+    }
+
+    // ---- Progress / seek bars ----
+
+    private void UpdateSeekBars()
+    {
+        _updatingSliders = true;
+        try { UpdateSeekBarsCore(); } finally { _updatingSliders = false; }
+    }
+
+    // Keyboard arrows / accessibility tools move the bar without a mouse: seek right away.
+    // (Mouse drags seek once, on release — see the MouseUp handlers.)
+    private void SeekSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_updatingSliders || _draggingSlider == sender) return;
+        if (sender == PreviewSeekSlider) _preview.SeekTo(e.NewValue);
+        else if (sender == LiveSeekSlider && !_displayClosed) _display.Video.SeekTo(e.NewValue);
+    }
+
+    private void UpdateSeekBarsCore()
+    {
+        // Preview (silent, local only)
+        var previewOn = PreviewVideo.Visibility == Visibility.Visible && _preview.HasMedia && _preview.LengthMs > 0;
+        PreviewSeekPanel.Visibility = previewOn ? Visibility.Visible : Visibility.Collapsed;
+        if (previewOn)
+        {
+            if (_draggingSlider != PreviewSeekSlider) PreviewSeekSlider.Value = Fraction(_preview.TimeMs, _preview.LengthMs);
+            PreviewTimeText.Text = $"{FormatTime(_preview.TimeMs)} / {FormatTime(_preview.LengthMs)}";
+        }
+
+        // What's live on tela 2 (video, video slide of a folder loop, or audio)
+        var live = _displayClosed ? null : _display.Video;
+        var liveOn = live is { HasMedia: true } && live.LengthMs > 0;
+        LiveSeekPanel.Visibility = liveOn ? Visibility.Visible : Visibility.Collapsed;
+        if (liveOn)
+        {
+            if (_draggingSlider != LiveSeekSlider) LiveSeekSlider.Value = Fraction(live!.TimeMs, live.LengthMs);
+            LiveTimeText.Text = live!.HasEnded
+                ? $"fim / {FormatTime(live.LengthMs)}"
+                : $"{FormatTime(live.TimeMs)} / {FormatTime(live.LengthMs)}";
+        }
+    }
+
+    private static double Fraction(long time, long length) => length <= 0 ? 0 : Math.Clamp((double)time / length, 0, 1);
+
+    private static string FormatTime(long ms)
+    {
+        var t = TimeSpan.FromMilliseconds(Math.Max(0, ms));
+        return t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"mm\:ss");
+    }
+
+    private void SeekSlider_MouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e) => _draggingSlider = sender as Slider;
+
+    private void PreviewSeekSlider_MouseUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        _draggingSlider = null;
+        _preview.SeekTo(PreviewSeekSlider.Value);
+    }
+
+    // Jumps the panel's video/audio itself (what the audience sees/hears).
+    private void LiveSeekSlider_MouseUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        _draggingSlider = null;
+        if (!_displayClosed) _display.Video.SeekTo(LiveSeekSlider.Value);
+    }
+
+    private void AudioDelaySelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (AudioDelaySelector.SelectedItem is not int ms) return;
+        _settings.AudioDelayMs = ms;
+        _settings.Save();
+        if (!_displayClosed) _display.Video.AudioDelayMs = ms;
     }
 
     private void SlideDurationSelector_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)

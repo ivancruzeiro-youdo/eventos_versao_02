@@ -24,6 +24,15 @@ public partial class DisplayWindow : Window
     private Size? _videoNaturalSize;
     private readonly VlcVideo _video;
 
+    // Photos are decoded at most this big (panel resolution is ≤ this) — see ImageLoader.
+    private const int MaxImageSide = 2560;
+    // Next folder photo, decoded in the background while the current item is on screen, so
+    // changing slides never stalls the UI thread (which also paints video frames).
+    private (string Path, Task<BitmapSource> Task)? _preload;
+
+    /// <summary>The panel's player — the control window reads progress/seeks through it.</summary>
+    public VlcVideo Video => _video;
+
     // Folder slideshow state (PlaySlideshow): images stay on screen for _slideDuration,
     // videos play to the end; after the last item it starts over — loops until the operator
     // sends something else / stops.
@@ -97,6 +106,15 @@ public partial class DisplayWindow : Window
     {
         _slideTimer.Stop();
         _slides = new();
+        _preload = null;
+    }
+
+    private void PreloadNext()
+    {
+        if (_slides.Count < 2) return;
+        var (asset, path) = _slides[(_slideIndex + 1) % _slides.Count];
+        if (asset.MediaType != "image" || _preload?.Path == path) return;
+        _preload = (path, Task.Run(() => ImageLoader.Load(path, MaxImageSide)));
     }
 
     private void NextSlide()
@@ -141,6 +159,7 @@ public partial class DisplayWindow : Window
             }
             _slideTimer.Interval = _slideDuration;
             _slideTimer.Start();
+            PreloadNext();
         }
         else if (_slides.Count == 1 && _video.CurrentPath == path && VideoDisplay.Visibility == Visibility.Visible)
         {
@@ -151,19 +170,19 @@ public partial class DisplayWindow : Window
         {
             PlayVideoCore(path);
         }
+        if (asset.MediaType != "image") PreloadNext();
     }
 
-    // BitmapCacheOption.OnLoad reads the file fully and releases it — otherwise WPF keeps
-    // the cached file open and the background sync can't replace/delete it.
-    private static BitmapImage LoadBitmap(string path)
+    // Uses the background-decoded copy when it's ready; otherwise decodes now. ImageLoader reads
+    // the file fully and releases it (the background sync must be able to replace/delete it).
+    private BitmapSource LoadBitmap(string path)
     {
-        var bmp = new BitmapImage();
-        bmp.BeginInit();
-        bmp.CacheOption = BitmapCacheOption.OnLoad;
-        bmp.UriSource = new Uri(path, UriKind.Absolute);
-        bmp.EndInit();
-        bmp.Freeze();
-        return bmp;
+        if (_preload is { } p && p.Path == path && p.Task.IsCompletedSuccessfully)
+        {
+            _preload = null;
+            return p.Task.Result;
+        }
+        return ImageLoader.Load(path, MaxImageSide);
     }
 
     public void PlaceOnScreen(System.Windows.Forms.Screen screen)
