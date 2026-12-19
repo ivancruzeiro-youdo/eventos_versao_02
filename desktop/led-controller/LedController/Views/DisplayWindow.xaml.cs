@@ -36,6 +36,9 @@ public partial class DisplayWindow : Window
 
     public bool IsSlideshowRunning => _slides.Count > 0;
 
+    /// <summary>When on, a single video sent from the control window rewinds and plays again at the end.</summary>
+    public bool LoopSingleVideo { get; set; }
+
     public DisplayWindow()
     {
         InitializeComponent();
@@ -45,7 +48,15 @@ public partial class DisplayWindow : Window
             ApplyZoom(VideoDisplay, _videoNaturalSize);
             _consecutiveFailures = 0;
         };
-        VideoDisplay.MediaEnded += (_, _) => { if (IsSlideshowRunning) NextSlide(); };
+        VideoDisplay.MediaEnded += (_, _) =>
+        {
+            if (IsSlideshowRunning) { NextSlide(); return; }
+            if (LoopSingleVideo && VideoDisplay.Visibility == Visibility.Visible)
+            {
+                VideoDisplay.Position = TimeSpan.Zero;
+                VideoDisplay.Play();
+            }
+        };
         VideoDisplay.MediaFailed += (_, _) => { if (IsSlideshowRunning) SlideFailed(); };
         _slideTimer.Tick += (_, _) => { _slideTimer.Stop(); NextSlide(); };
         Closed += (_, _) => StopSlideshow();

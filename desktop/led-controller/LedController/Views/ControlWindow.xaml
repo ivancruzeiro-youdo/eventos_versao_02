@@ -340,6 +340,10 @@
                             <ComboBox x:Name="SlideDurationSelector" Width="92" Padding="10,8" FontSize="13"
                                       SelectionChanged="SlideDurationSelector_SelectionChanged"/>
                         </StackPanel>
+                        <!-- Only for a single video: keep it playing forever (rewinds at the end). -->
+                        <Button Grid.Column="1" x:Name="LoopVideoButton" Content="🔁 Repetir vídeo: não" Height="46" Width="170"
+                                Margin="10,0,0,0" Visibility="Collapsed" Style="{StaticResource GhostButton}"
+                                Click="LoopVideoButton_Click"/>
                         <Button Grid.Column="3" x:Name="MuteButton" Content="🔊 Mutar" Height="46" Width="140"
                                 Style="{StaticResource GhostButton}" Click="MuteButton_Click"/>
                     </Grid>

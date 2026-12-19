@@ -25,6 +25,7 @@ public partial class ControlWindow : Window
     private bool _displayClosed;
     private bool _fillMode;
     private bool _muted;
+    private bool _loopVideo;
     private MediaAssetDto? _sentAsset; // single asset currently live on the panel, if any
     private PlaylistEntry? _sentFolder; // folder currently looping on the panel, if any
     private List<PlaylistEntry> _entries = new();
@@ -196,6 +197,7 @@ public partial class ControlWindow : Window
         {
             _previewKey = null;
             SlideDurationPanel.Visibility = Visibility.Collapsed;
+            LoopVideoButton.Visibility = Visibility.Collapsed;
             SendToDisplayButton.Content = "Enviar para tela 2 →";
             ShowPreviewIdle();
             SendToDisplayButton.IsEnabled = false;
@@ -203,6 +205,7 @@ public partial class ControlWindow : Window
         }
 
         SlideDurationPanel.Visibility = entry.IsFolder ? Visibility.Visible : Visibility.Collapsed;
+        LoopVideoButton.Visibility = !entry.IsFolder && entry.Asset?.MediaType == "video" ? Visibility.Visible : Visibility.Collapsed;
         var key = EntryKey(entry);
         var cached = entry.Assets.Where(_sync.IsCached).ToList();
 
@@ -307,6 +310,15 @@ public partial class ControlWindow : Window
         UpdateAudioStatus();
     }
 
+    // Applies immediately, also to a video already playing on the panel.
+    private void LoopVideoButton_Click(object sender, RoutedEventArgs e)
+    {
+        _loopVideo = !_loopVideo;
+        LoopVideoButton.Content = _loopVideo ? "🔁 Repetir vídeo: sim" : "🔁 Repetir vídeo: não";
+        if (!_displayClosed) _display.LoopSingleVideo = _loopVideo;
+        UpdateAudioStatus();
+    }
+
     private void SlideDurationSelector_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         if (!_displayClosed && _sentFolder != null) _display.SetSlideDuration(SlideDuration);
@@ -338,7 +350,8 @@ public partial class ControlWindow : Window
         }
         else
         {
-            AudioStatusText.Text = _muted ? "🔇 Mudo — painel sem som" : "🔊 Áudio tocando no painel";
+            AudioStatusText.Text = (_muted ? "🔇 Mudo — painel sem som" : "🔊 Áudio tocando no painel")
+                + (_sentAsset.MediaType == "video" && _loopVideo ? " · 🔁 repetindo" : "");
         }
     }
 
@@ -394,6 +407,7 @@ public partial class ControlWindow : Window
         HookDisplayClosed();
         _display.SetFillMode(_fillMode);
         _display.IsMuted = _muted;
+        _display.LoopSingleVideo = _loopVideo;
         _display.Show();
         _display.ShowIdle();
         ClearLive();
