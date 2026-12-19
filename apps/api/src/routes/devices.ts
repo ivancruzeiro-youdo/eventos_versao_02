@@ -172,7 +172,7 @@ export async function deviceRoutes(app: FastifyInstance) {
             mediaAssets: {
               where: { deletedAt: null },
               orderBy: { order: 'asc' },
-              select: { id: true, name: true, mediaType: true, mimeType: true, sizeBytes: true, durationSec: true, checksum: true, order: true },
+              select: { id: true, name: true, mediaType: true, mimeType: true, sizeBytes: true, durationSec: true, checksum: true, order: true, folder: true },
             },
           },
         },

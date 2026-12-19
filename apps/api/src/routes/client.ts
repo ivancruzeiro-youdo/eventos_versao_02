@@ -2,7 +2,7 @@ import { eventVenuesWithQuestions } from '../lib/venue-questions.js';
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../server.js';
 import { createDownloadPresignedUrl, createUploadPresignedUrl, deleteS3Object, sanitizeFilenameForKey } from '../lib/s3.js';
-import { mediaTypeFromMime, MAX_SIZE_BYTES, formatMb } from './event-media.js';
+import { mediaTypeFromMime, MAX_SIZE_BYTES, formatMb, normalizeFolder, deleteMediaFolder } from './event-media.js';
 import { DEFAULT_PLAYLIST_NAME, getPlaylistPublicName, parsePlaylistId } from '../lib/spotify.js';
 import { getFloorPlanUrl } from './layout.js';
 import { mergeServiceWindows } from '../lib/service-windows.js';
@@ -548,9 +548,9 @@ export async function clientRoutes(app: FastifyInstance) {
   app.post('/client/:token/media/confirm', async (request, reply) => {
     const session = await getClientSession(app, request, reply);
     if (!session) return;
-    const { name, mediaType, mimeType, sizeBytes, s3Key, durationSec, comment } = request.body as {
+    const { name, mediaType, mimeType, sizeBytes, s3Key, durationSec, comment, folder } = request.body as {
       name: string; mediaType: 'video' | 'image' | 'audio'; mimeType: string; sizeBytes: number;
-      s3Key: string; durationSec?: number; comment?: string;
+      s3Key: string; durationSec?: number; comment?: string; folder?: string | null;
     };
 
     const maxSize = MAX_SIZE_BYTES[mediaType];
@@ -567,6 +567,7 @@ export async function clientRoutes(app: FastifyInstance) {
         name, mediaType, mimeType, sizeBytes, s3Key,
         durationSec: durationSec ?? null,
         comment: comment?.trim() || null,
+        folder: normalizeFolder(folder),
         checksum: crypto.randomUUID(),
         order: (maxOrder._max.order ?? -1) + 1,
       },
@@ -592,6 +593,27 @@ export async function clientRoutes(app: FastifyInstance) {
       },
     });
     return { success: true, asset };
+  });
+
+  // Pasta inteira: renomear / excluir (todas as mídias dela).
+  app.patch('/client/:token/media-folder', async (request, reply) => {
+    const session = await getClientSession(app, request, reply);
+    if (!session) return;
+    const { from, to } = request.body as { from?: string; to?: string };
+    const src = normalizeFolder(from);
+    const dst = normalizeFolder(to);
+    if (!src || !dst) return reply.status(400).send({ error: 'Informe o nome da pasta.' });
+    const r = await (prisma as any).eventMediaAsset.updateMany({ where: { eventId: session.eventId, folder: src }, data: { folder: dst } });
+    return { success: true, updated: r.count };
+  });
+
+  app.delete('/client/:token/media-folder', async (request, reply) => {
+    const session = await getClientSession(app, request, reply);
+    if (!session) return;
+    const folder = normalizeFolder((request.query as any)?.name);
+    if (!folder) return reply.status(400).send({ error: 'Informe o nome da pasta.' });
+    const deleted = await deleteMediaFolder(session.eventId, folder);
+    return { success: true, deleted };
   });
 
   app.delete('/client/:token/media/:assetId', async (request, reply) => {

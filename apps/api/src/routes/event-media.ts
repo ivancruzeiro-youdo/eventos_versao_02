@@ -17,7 +17,28 @@ const confirmSchema = z.object({
   sizeBytes: z.number().int().positive(),
   s3Key: z.string().min(1),
   durationSec: z.number().positive().optional(),
+  folder: z.string().max(200).nullable().optional(),
 });
+
+// Pasta enviada inteira pelo operador/cliente (ex.: "Fotos da família"). Todas as mídias com a
+// mesma pasta no mesmo evento formam um grupo, que o app do painel de LED toca em loop.
+export function normalizeFolder(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.replace(/[\\/]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return t || null;
+}
+
+// Exclui todas as mídias de uma pasta (linhas + objetos no S3). Usado pela equipe e pelo cliente.
+export async function deleteMediaFolder(eventId: string, folder: string): Promise<number> {
+  const rows = await (prisma as any).eventMediaAsset.findMany({ where: { eventId, folder }, select: { id: true, s3Key: true } });
+  if (!rows.length) return 0;
+  await (prisma as any).eventMediaAsset.deleteMany({ where: { id: { in: rows.map((r: any) => r.id) } } });
+  for (const r of rows) {
+    if (!r.s3Key) continue;
+    try { await deleteS3Object(r.s3Key); } catch (e) { console.error('S3 delete error (media folder):', e); }
+  }
+  return rows.length;
+}
 
 export function mediaTypeFromMime(mimeType: string): 'video' | 'image' | 'audio' | null {
   // SVG excluded even though it's `image/*` — it can embed <script>, and this asset is
@@ -121,6 +142,7 @@ export async function eventMediaRoutes(app: FastifyInstance) {
         sizeBytes: data.sizeBytes,
         s3Key: data.s3Key,
         durationSec: data.durationSec ?? null,
+        folder: normalizeFolder(data.folder),
         checksum: crypto.randomUUID(),
         order: (maxOrder._max.order ?? -1) + 1,
       },
@@ -158,7 +180,7 @@ export async function eventMediaRoutes(app: FastifyInstance) {
     const { id: eventId, assetId } = request.params as { id: string; assetId: string };
     const user = (request as any).user;
     if (!(await checkEventAccess(user, eventId))) return reply.status(403).send({ error: 'Access denied' });
-    const { name, order, comment } = request.body as { name?: string; order?: number; comment?: string };
+    const { name, order, comment, folder } = request.body as { name?: string; order?: number; comment?: string; folder?: string | null };
 
     const existing = await (prisma as any).eventMediaAsset.findFirst({ where: { id: assetId, eventId } });
     if (!existing) return reply.status(404).send({ error: 'Mídia não encontrada' });
@@ -172,10 +194,35 @@ export async function eventMediaRoutes(app: FastifyInstance) {
         // Operator-facing note on when/how to use this asset (e.g. "usar às 20h") — sent
         // even when empty so clearing the field actually clears it, unlike name/order.
         ...(comment !== undefined ? { comment: comment.trim() || null } : {}),
+        ...(folder !== undefined ? { folder: normalizeFolder(folder) } : {}),
       },
     });
 
     return { success: true, asset };
+  });
+
+  // Renomear pasta (todas as mídias dela).
+  app.patch('/events/:id/media-folder', { preHandler: requireAuth }, async (request, reply) => {
+    const { id: eventId } = request.params as { id: string };
+    const user = (request as any).user;
+    if (!(await checkEventAccess(user, eventId))) return reply.status(403).send({ error: 'Access denied' });
+    const { from, to } = request.body as { from?: string; to?: string };
+    const src = normalizeFolder(from);
+    const dst = normalizeFolder(to);
+    if (!src || !dst) return reply.status(400).send({ error: 'Informe o nome da pasta.' });
+    const r = await (prisma as any).eventMediaAsset.updateMany({ where: { eventId, folder: src }, data: { folder: dst } });
+    return { success: true, updated: r.count };
+  });
+
+  // Excluir pasta inteira (todas as mídias dela, inclusive do S3).
+  app.delete('/events/:id/media-folder', { preHandler: requireAuth }, async (request, reply) => {
+    const { id: eventId } = request.params as { id: string };
+    const user = (request as any).user;
+    if (!(await checkEventAccess(user, eventId))) return reply.status(403).send({ error: 'Access denied' });
+    const folder = normalizeFolder((request.query as any)?.name);
+    if (!folder) return reply.status(400).send({ error: 'Informe o nome da pasta.' });
+    const deleted = await deleteMediaFolder(eventId, folder);
+    return { success: true, deleted };
   });
 
   // Delete — removes the S3 object too (immediate, operator-initiated; unlike the 20-day

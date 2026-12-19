@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using LedController.Models;
 using Point = System.Windows.Point;
 using Size = System.Windows.Size;
@@ -21,6 +22,20 @@ public partial class DisplayWindow : Window
     private bool _fillMode;
     private Size? _videoNaturalSize;
 
+    // Folder slideshow state (PlaySlideshow): images stay on screen for _slideDuration,
+    // videos play to the end; after the last item it starts over — loops until the operator
+    // sends something else / stops.
+    private List<(MediaAssetDto Asset, string Path)> _slides = new();
+    private int _slideIndex;
+    private int _consecutiveFailures;
+    private TimeSpan _slideDuration = TimeSpan.FromSeconds(8);
+    private readonly DispatcherTimer _slideTimer = new();
+
+    /// <summary>Raised when the slideshow moves to another item: (index, total, name).</summary>
+    public event Action<int, int, string>? SlideChanged;
+
+    public bool IsSlideshowRunning => _slides.Count > 0;
+
     public DisplayWindow()
     {
         InitializeComponent();
@@ -28,7 +43,102 @@ public partial class DisplayWindow : Window
         {
             _videoNaturalSize = new Size(VideoDisplay.NaturalVideoWidth, VideoDisplay.NaturalVideoHeight);
             ApplyZoom(VideoDisplay, _videoNaturalSize);
+            _consecutiveFailures = 0;
         };
+        VideoDisplay.MediaEnded += (_, _) => { if (IsSlideshowRunning) NextSlide(); };
+        VideoDisplay.MediaFailed += (_, _) => { if (IsSlideshowRunning) SlideFailed(); };
+        _slideTimer.Tick += (_, _) => { _slideTimer.Stop(); NextSlide(); };
+        Closed += (_, _) => StopSlideshow();
+    }
+
+    /// <summary>
+    /// Plays every item of a folder back-to-back, in a loop. Only already-downloaded files
+    /// are passed in (ControlWindow filters by MediaSyncService.IsCached), so this never
+    /// touches the network.
+    /// </summary>
+    public void PlaySlideshow(IReadOnlyList<(MediaAssetDto Asset, string Path)> items, TimeSpan imageDuration)
+    {
+        StopSlideshow();
+        _slides = items.Where(i => i.Asset.MediaType is "image" or "video").ToList();
+        if (_slides.Count == 0) { ShowIdle(); return; }
+        _slideDuration = imageDuration;
+        _slideIndex = 0;
+        _consecutiveFailures = 0;
+        ShowSlide();
+    }
+
+    /// <summary>Changes how long each photo stays on screen (applies from the next photo).</summary>
+    public void SetSlideDuration(TimeSpan duration) => _slideDuration = duration;
+
+    private void StopSlideshow()
+    {
+        _slideTimer.Stop();
+        _slides = new();
+    }
+
+    private void NextSlide()
+    {
+        if (!IsSlideshowRunning) return;
+        _slideIndex = (_slideIndex + 1) % _slides.Count;
+        ShowSlide();
+    }
+
+    // A file that can't be opened is skipped; if every item fails in a row, stop instead of
+    // spinning forever on a broken folder.
+    private void SlideFailed()
+    {
+        _consecutiveFailures++;
+        if (_consecutiveFailures >= _slides.Count)
+        {
+            StopSlideshow();
+            ShowIdle();
+            return;
+        }
+        NextSlide();
+    }
+
+    private void ShowSlide()
+    {
+        var (asset, path) = _slides[_slideIndex];
+        SlideChanged?.Invoke(_slideIndex, _slides.Count, asset.Name);
+        if (asset.MediaType == "image")
+        {
+            try
+            {
+                ShowImageCore(path);
+                _consecutiveFailures = 0;
+            }
+            catch
+            {
+                SlideFailed();
+                return;
+            }
+            _slideTimer.Interval = _slideDuration;
+            _slideTimer.Start();
+        }
+        else if (_slides.Count == 1 && VideoDisplay.Source != null && VideoDisplay.Source.LocalPath == path && VideoDisplay.Visibility == Visibility.Visible)
+        {
+            // Single-video folder: just rewind instead of reloading the file.
+            VideoDisplay.Position = TimeSpan.Zero;
+            VideoDisplay.Play();
+        }
+        else
+        {
+            PlayVideoCore(path);
+        }
+    }
+
+    // BitmapCacheOption.OnLoad reads the file fully and releases it — otherwise WPF keeps
+    // the cached file open and the background sync can't replace/delete it.
+    private static BitmapImage LoadBitmap(string path)
+    {
+        var bmp = new BitmapImage();
+        bmp.BeginInit();
+        bmp.CacheOption = BitmapCacheOption.OnLoad;
+        bmp.UriSource = new Uri(path, UriKind.Absolute);
+        bmp.EndInit();
+        bmp.Freeze();
+        return bmp;
     }
 
     public void PlaceOnScreen(System.Windows.Forms.Screen screen)
@@ -118,6 +228,7 @@ public partial class DisplayWindow : Window
 
     public void ShowIdle()
     {
+        StopSlideshow();
         VideoDisplay.Stop();
         VideoDisplay.Visibility = Visibility.Collapsed;
         ImageDisplay.Visibility = Visibility.Collapsed;
@@ -128,6 +239,7 @@ public partial class DisplayWindow : Window
     /// <summary>Manual override: panel goes fully black (window background), no logo/text.</summary>
     public void ShowBlack()
     {
+        StopSlideshow();
         VideoDisplay.Stop();
         VideoDisplay.Visibility = Visibility.Collapsed;
         ImageDisplay.Visibility = Visibility.Collapsed;
@@ -138,6 +250,7 @@ public partial class DisplayWindow : Window
     /// <summary>Manual override: shows the YouDO wordmark, e.g. between segments of a show.</summary>
     public void ShowLogo()
     {
+        StopSlideshow();
         VideoDisplay.Stop();
         VideoDisplay.Visibility = Visibility.Collapsed;
         ImageDisplay.Visibility = Visibility.Collapsed;
@@ -147,18 +260,30 @@ public partial class DisplayWindow : Window
 
     public void ShowImage(string localFilePath)
     {
+        StopSlideshow();
+        ShowImageCore(localFilePath);
+    }
+
+    private void ShowImageCore(string localFilePath)
+    {
+        var bitmap = LoadBitmap(localFilePath);
         VideoDisplay.Stop();
         VideoDisplay.Visibility = Visibility.Collapsed;
         IdleText.Visibility = Visibility.Collapsed;
         LogoDisplay.Visibility = Visibility.Collapsed;
 
-        var bitmap = new BitmapImage(new Uri(localFilePath, UriKind.Absolute));
         ImageDisplay.Source = bitmap;
         ImageDisplay.Visibility = Visibility.Visible;
         ApplyZoom(ImageDisplay, new Size(bitmap.PixelWidth, bitmap.PixelHeight));
     }
 
     public void PlayVideo(string localFilePath)
+    {
+        StopSlideshow();
+        PlayVideoCore(localFilePath);
+    }
+
+    private void PlayVideoCore(string localFilePath)
     {
         ImageDisplay.Visibility = Visibility.Collapsed;
         IdleText.Visibility = Visibility.Collapsed;
@@ -173,6 +298,7 @@ public partial class DisplayWindow : Window
 
     public void ShowAsset(MediaAssetDto asset, string localFilePath)
     {
+        StopSlideshow();
         switch (asset.MediaType)
         {
             case "image":

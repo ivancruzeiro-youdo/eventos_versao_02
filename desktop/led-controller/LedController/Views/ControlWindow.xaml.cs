@@ -12,6 +12,9 @@ namespace LedController.Views;
 /// only previews it locally (PreviewImage/PreviewVideo below) — nothing reaches the LED
 /// panel (DisplayWindow, secondary monitor) until "Enviar para tela 2" is pressed, so the
 /// operator always confirms what's about to go out before the audience sees it.
+///
+/// The media list shows single assets and whole folders (uploaded on the web as a folder):
+/// a folder is one row and plays on the panel as a slideshow loop.
 /// </summary>
 public partial class ControlWindow : Window
 {
@@ -22,7 +25,17 @@ public partial class ControlWindow : Window
     private bool _displayClosed;
     private bool _fillMode;
     private bool _muted;
-    private MediaAssetDto? _sentAsset; // whatever is currently live on the panel, if anything
+    private MediaAssetDto? _sentAsset; // single asset currently live on the panel, if any
+    private PlaylistEntry? _sentFolder; // folder currently looping on the panel, if any
+    private List<PlaylistEntry> _entries = new();
+    private string? _previewKey; // entry currently previewed — avoids restarting the preview on every sync
+    private string? _syncProgress;
+    private static readonly int[] SlideSecondsOptions = { 3, 5, 8, 10, 15, 20, 30 };
+
+    private static string EntryKey(PlaylistEntry e) => e.IsFolder ? "folder:" + e.Name : "asset:" + e.Asset!.Id;
+
+    private TimeSpan SlideDuration =>
+        TimeSpan.FromSeconds(SlideDurationSelector.SelectedItem is int sec ? sec : 8);
 
     public ControlWindow(DisplayWindow display, Func<DisplayWindow> createDisplay, MediaSyncService sync, string deviceName)
     {
@@ -38,6 +51,15 @@ public partial class ControlWindow : Window
 
         _sync.Synced += OnSynced;
         _sync.SyncFailed += OnSyncFailed;
+        _sync.Progress += text => Dispatcher.BeginInvoke(() =>
+        {
+            _syncProgress = text;
+            UpdateOfflineStatus();
+        });
+
+        SlideDurationSelector.ItemsSource = SlideSecondsOptions;
+        SlideDurationSelector.ItemStringFormat = "{0} s";
+        SlideDurationSelector.SelectedItem = 8;
 
         HookDisplayClosed();
     }
@@ -48,9 +70,12 @@ public partial class ControlWindow : Window
     // tela 2" becomes the only way back in.
     private void HookDisplayClosed()
     {
+        _display.SlideChanged += OnSlideChanged;
         _display.Closed += (_, _) =>
         {
             _displayClosed = true;
+            _sentFolder = null;
+            _sentAsset = null;
             StopButton.IsEnabled = false;
             BlackButton.IsEnabled = false;
             LogoButton.IsEnabled = false;
@@ -59,6 +84,17 @@ public partial class ControlWindow : Window
             CloseDisplayButton.IsEnabled = false;
             ReopenDisplayButton.IsEnabled = true;
         };
+    }
+
+    // Folder slideshow progress, shown under the preview while a loop is live.
+    private void OnSlideChanged(int index, int total, string name)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_sentFolder == null) return;
+            var mute = _muted ? " · 🔇 mudo" : "";
+            AudioStatusText.Text = $"🔁 Loop \"{_sentFolder.Name}\": {index + 1} de {total} — {name}{mute}";
+        });
     }
 
     private void OnSynced(SyncResponse result)
@@ -81,6 +117,7 @@ public partial class ControlWindow : Window
             {
                 EventSelector.SelectedIndex = 0;
             }
+            UpdateOfflineStatus();
         });
     }
 
@@ -89,10 +126,30 @@ public partial class ControlWindow : Window
         Dispatcher.Invoke(() => SyncStatusText.Text = $"Falha na sincronização (usando cache local): {ex.Message}");
     }
 
+    // "Mídias no PC: 10 de 12" for the selected event + live download progress, so the
+    // operator knows before the show whether everything is already available offline.
+    private void UpdateOfflineStatus()
+    {
+        if (EventSelector.SelectedItem is not EventDto ev)
+        {
+            OfflineStatusText.Text = _syncProgress ?? "";
+            return;
+        }
+        var total = ev.MediaAssets.Count;
+        var cached = ev.MediaAssets.Count(_sync.IsCached);
+        string text;
+        if (total == 0) text = "Nenhuma mídia cadastrada para este evento.";
+        else if (cached == total) text = $"✅ Todas as {total} mídia(s) deste evento estão no PC — funciona sem internet.";
+        else text = $"⏳ Mídias no PC: {cached} de {total}. Mantenha a internet ligada até baixar tudo.";
+        if (_syncProgress != null) text += $"  ({_syncProgress})";
+        OfflineStatusText.Text = text;
+    }
+
     private void EventSelector_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         var selected = EventSelector.SelectedItem as EventDto;
-        MediaList.ItemsSource = selected?.MediaAssets;
+        RebuildEntries(selected);
+        UpdateOfflineStatus();
 
         SpotifyPlaylistList.ItemsSource = selected?.SpotifyPlaylists;
         SpotifyPlaylistsEmptyText.Visibility = (selected?.SpotifyPlaylists?.Count ?? 0) == 0
@@ -100,50 +157,84 @@ public partial class ControlWindow : Window
             : Visibility.Collapsed;
     }
 
+    // Rebuilds the list (single assets + folders), keeping the operator's current selection
+    // across a sync (same entry key) so the preview doesn't jump around every 2 minutes.
+    private void RebuildEntries(EventDto? ev)
+    {
+        var selectedKey = MediaList.SelectedItem is PlaylistEntry cur ? EntryKey(cur) : null;
+        _entries = ev == null ? new() : PlaylistEntry.Build(ev.MediaAssets, _sync.IsCached);
+        MediaList.ItemsSource = _entries;
+        if (selectedKey != null)
+            MediaList.SelectedItem = _entries.FirstOrDefault(x => EntryKey(x) == selectedKey);
+    }
+
     // Reordering only changes the in-memory list backing this session's ListBox/playback
     // order — there's no API yet to persist a custom order back to the server, so the
-    // next sync will reset it to whatever order the event's mediaAssets came back in.
-    private void MoveUp_Click(object sender, RoutedEventArgs e) => MoveAsset(sender, -1);
-    private void MoveDown_Click(object sender, RoutedEventArgs e) => MoveAsset(sender, 1);
+    // next event switch will reset it to whatever order the event's mediaAssets came back in.
+    private void MoveUp_Click(object sender, RoutedEventArgs e) => MoveEntry(sender, -1);
+    private void MoveDown_Click(object sender, RoutedEventArgs e) => MoveEntry(sender, 1);
 
-    private void MoveAsset(object sender, int delta)
+    private void MoveEntry(object sender, int delta)
     {
-        if (sender is not FrameworkElement { Tag: MediaAssetDto asset }) return;
-        if (EventSelector.SelectedItem is not EventDto selected) return;
+        if (sender is not FrameworkElement { Tag: PlaylistEntry entry }) return;
 
-        var list = selected.MediaAssets;
-        var idx = list.IndexOf(asset);
+        var idx = _entries.IndexOf(entry);
         var newIdx = idx + delta;
-        if (idx < 0 || newIdx < 0 || newIdx >= list.Count) return;
+        if (idx < 0 || newIdx < 0 || newIdx >= _entries.Count) return;
 
-        (list[idx], list[newIdx]) = (list[newIdx], list[idx]);
+        (_entries[idx], _entries[newIdx]) = (_entries[newIdx], _entries[idx]);
 
         // ListBox doesn't observe in-place List<T> mutations — force it to re-read.
         MediaList.ItemsSource = null;
-        MediaList.ItemsSource = list;
-        MediaList.SelectedItem = asset;
+        MediaList.ItemsSource = _entries;
+        MediaList.SelectedItem = entry;
     }
 
     private void MediaList_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
-        if (MediaList.SelectedItem is not MediaAssetDto asset)
+        if (MediaList.SelectedItem is not PlaylistEntry entry)
         {
+            _previewKey = null;
+            SlideDurationPanel.Visibility = Visibility.Collapsed;
+            SendToDisplayButton.Content = "Enviar para tela 2 →";
             ShowPreviewIdle();
             SendToDisplayButton.IsEnabled = false;
             return;
         }
 
-        if (!_sync.IsCached(asset))
+        SlideDurationPanel.Visibility = entry.IsFolder ? Visibility.Visible : Visibility.Collapsed;
+        var key = EntryKey(entry);
+        var cached = entry.Assets.Where(_sync.IsCached).ToList();
+
+        if (cached.Count == 0)
         {
-            MessageBox.Show(this,
-                $"\"{asset.Name}\" ainda não foi baixado para este PC. Aguarde a próxima sincronização.",
-                "Mídia não disponível offline", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (_previewKey != key)
+            {
+                var msg = entry.IsFolder
+                    ? $"Nenhuma mídia da pasta \"{entry.Name}\" foi baixada para este PC ainda. Aguarde a sincronização."
+                    : $"\"{entry.Name}\" ainda não foi baixado para este PC. Aguarde a próxima sincronização.";
+                MessageBox.Show(this, msg, "Mídia não disponível offline", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            _previewKey = key;
             ShowPreviewIdle();
             SendToDisplayButton.IsEnabled = false;
             return;
         }
 
-        ShowPreviewAsset(asset);
+        // Same entry still selected after a sync: keep the running preview as is.
+        if (_previewKey != key) ShowPreviewAsset(cached[0]);
+        _previewKey = key;
+
+        if (entry.IsFolder)
+        {
+            SendToDisplayButton.Content = cached.Count < entry.Assets.Count
+                ? $"Tocar loop na tela 2 ({cached.Count} de {entry.Assets.Count} baixadas) →"
+                : $"Tocar loop na tela 2 ({cached.Count} mídias) →";
+        }
+        else
+        {
+            SendToDisplayButton.Content = "Enviar para tela 2 →";
+        }
         SendToDisplayButton.IsEnabled = !_displayClosed;
     }
 
@@ -164,8 +255,20 @@ public partial class ControlWindow : Window
         {
             PreviewVideo.Stop();
             PreviewVideo.Visibility = Visibility.Collapsed;
-            PreviewImage.Source = new BitmapImage(new Uri(path, UriKind.Absolute));
-            PreviewImage.Visibility = Visibility.Visible;
+            try
+            {
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad; // don't keep the cache file locked
+                bmp.UriSource = new Uri(path, UriKind.Absolute);
+                bmp.EndInit();
+                PreviewImage.Source = bmp;
+                PreviewImage.Visibility = Visibility.Visible;
+            }
+            catch
+            {
+                ShowPreviewIdle();
+            }
         }
         else
         {
@@ -182,11 +285,31 @@ public partial class ControlWindow : Window
     private void SendToDisplayButton_Click(object sender, RoutedEventArgs e)
     {
         if (_displayClosed) return;
-        if (MediaList.SelectedItem is not MediaAssetDto asset) return;
+        if (MediaList.SelectedItem is not PlaylistEntry entry) return;
 
+        if (entry.IsFolder)
+        {
+            // Only what is already on disk goes into the loop — never waits on the network.
+            var items = entry.Assets.Where(_sync.IsCached).Select(a => (a, _sync.GetCachedPath(a))).ToList();
+            if (items.Count == 0) return;
+            _sentAsset = null;
+            _sentFolder = entry;
+            _display.PlaySlideshow(items, SlideDuration);
+            UpdateAudioStatus();
+            return;
+        }
+
+        var asset = entry.Asset!;
+        if (!_sync.IsCached(asset)) return;
+        _sentFolder = null;
         _display.ShowAsset(asset, _sync.GetCachedPath(asset));
         _sentAsset = asset;
         UpdateAudioStatus();
+    }
+
+    private void SlideDurationSelector_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (!_displayClosed && _sentFolder != null) _display.SetSlideDuration(SlideDuration);
     }
 
     private void MuteButton_Click(object sender, RoutedEventArgs e)
@@ -199,7 +322,13 @@ public partial class ControlWindow : Window
 
     private void UpdateAudioStatus()
     {
-        if (_sentAsset == null)
+        if (_sentFolder != null)
+        {
+            AudioStatusText.Text = _muted
+                ? $"🔁 Loop \"{_sentFolder.Name}\" em exibição — 🔇 mudo"
+                : $"🔁 Loop \"{_sentFolder.Name}\" em exibição";
+        }
+        else if (_sentAsset == null)
         {
             AudioStatusText.Text = "— Nada em exibição no painel";
         }
@@ -213,28 +342,32 @@ public partial class ControlWindow : Window
         }
     }
 
+    private void ClearLive()
+    {
+        _sentAsset = null;
+        _sentFolder = null;
+        UpdateAudioStatus();
+    }
+
     private void StopButton_Click(object sender, RoutedEventArgs e)
     {
         if (_displayClosed) return;
         _display.ShowIdle();
-        _sentAsset = null;
-        UpdateAudioStatus();
+        ClearLive();
     }
 
     private void BlackButton_Click(object sender, RoutedEventArgs e)
     {
         if (_displayClosed) return;
         _display.ShowBlack();
-        _sentAsset = null;
-        UpdateAudioStatus();
+        ClearLive();
     }
 
     private void LogoButton_Click(object sender, RoutedEventArgs e)
     {
         if (_displayClosed) return;
         _display.ShowLogo();
-        _sentAsset = null;
-        UpdateAudioStatus();
+        ClearLive();
     }
 
     private void FillToggleButton_Click(object sender, RoutedEventArgs e)
@@ -263,15 +396,14 @@ public partial class ControlWindow : Window
         _display.IsMuted = _muted;
         _display.Show();
         _display.ShowIdle();
-        _sentAsset = null;
-        UpdateAudioStatus();
+        ClearLive();
 
         _displayClosed = false;
         StopButton.IsEnabled = true;
         BlackButton.IsEnabled = true;
         LogoButton.IsEnabled = true;
         FillToggleButton.IsEnabled = true;
-        SendToDisplayButton.IsEnabled = MediaList.SelectedItem is MediaAssetDto;
+        SendToDisplayButton.IsEnabled = MediaList.SelectedItem is PlaylistEntry;
         CloseDisplayButton.IsEnabled = true;
         ReopenDisplayButton.IsEnabled = false;
     }

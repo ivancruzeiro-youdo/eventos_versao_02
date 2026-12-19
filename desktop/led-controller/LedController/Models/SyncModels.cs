@@ -54,6 +54,70 @@ public class MediaAssetDto
     public double? DurationSec { get; set; }
     public string Checksum { get; set; } = "";
     public int Order { get; set; }
+    // Pasta enviada inteira na web (ex.: "Fotos da família"). Mídias com a mesma pasta viram
+    // um único item na tela de controle, que toca em loop no painel (DisplayWindow.PlaySlideshow).
+    public string? Folder { get; set; }
+}
+
+/// <summary>
+/// One row of ControlWindow's media list: either a single asset, or a whole folder
+/// (several assets played back-to-back in a loop).
+/// </summary>
+public class PlaylistEntry
+{
+    public string Name { get; init; } = "";
+    public bool IsFolder { get; init; }
+    public MediaAssetDto? Asset { get; init; }
+    public List<MediaAssetDto> Assets { get; init; } = new();
+    public string Subtitle { get; init; } = "";
+
+    public static List<PlaylistEntry> Build(IEnumerable<MediaAssetDto> assets, Func<MediaAssetDto, bool> isCached)
+    {
+        var entries = new List<PlaylistEntry>();
+        var folders = new Dictionary<string, List<MediaAssetDto>>();
+        var folderSlots = new List<(int index, string name)>();
+        foreach (var a in assets)
+        {
+            if (string.IsNullOrWhiteSpace(a.Folder))
+            {
+                entries.Add(new PlaylistEntry { Name = a.Name, Asset = a, Assets = { a }, Subtitle = AssetSubtitle(a, isCached(a)) });
+                continue;
+            }
+            if (!folders.TryGetValue(a.Folder, out var list))
+            {
+                list = new List<MediaAssetDto>();
+                folders[a.Folder] = list;
+                folderSlots.Add((entries.Count, a.Folder));
+                entries.Add(null!); // placeholder, filled below once the folder is complete
+            }
+            list.Add(a);
+        }
+        foreach (var (index, name) in folderSlots)
+        {
+            var list = folders[name];
+            var photos = list.Count(x => x.MediaType == "image");
+            var videos = list.Count(x => x.MediaType == "video");
+            var cached = list.Count(isCached);
+            var parts = new List<string>();
+            if (photos > 0) parts.Add($"{photos} foto(s)");
+            if (videos > 0) parts.Add($"{videos} vídeo(s)");
+            var subtitle = $"📁 Apresentação em loop — {string.Join(", ", parts)}";
+            if (cached < list.Count) subtitle += $" · ⏳ {cached}/{list.Count} no PC";
+            entries[index] = new PlaylistEntry { Name = name, IsFolder = true, Assets = list, Subtitle = subtitle };
+        }
+        return entries;
+    }
+
+    private static string AssetSubtitle(MediaAssetDto a, bool cached)
+    {
+        var type = a.MediaType switch
+        {
+            "video" => "🎬 Vídeo — com áudio",
+            "audio" => "🎵 Áudio",
+            _ => "🖼 Imagem — sem áudio",
+        };
+        return cached ? type : type + " · ⏳ ainda não baixado";
+    }
 }
 
 public class ApiErrorResponse

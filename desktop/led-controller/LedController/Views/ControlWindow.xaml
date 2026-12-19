@@ -192,23 +192,11 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
+                <!-- Bound to PlaylistEntry: a single asset or a whole folder (loop). -->
                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Name}" FontSize="14"/>
-                    <TextBlock Foreground="{StaticResource MutedTextBrush}" FontSize="11">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="Text" Value="🖼 Imagem — sem áudio"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding MediaType}" Value="video">
-                                        <Setter Property="Text" Value="🎬 Vídeo — com áudio"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding MediaType}" Value="audio">
-                                        <Setter Property="Text" Value="🎵 Áudio"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
+                    <TextBlock Text="{Binding Name}" FontSize="14" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource MutedTextBrush}" FontSize="11"
+                               TextWrapping="Wrap"/>
                 </StackPanel>
                 <Button Grid.Column="1" Content="▲" Style="{StaticResource TinyButton}" Margin="6,0,4,0"
                         Tag="{Binding}" Click="MoveUp_Click"/>
@@ -264,6 +252,8 @@
             <StackPanel>
                 <TextBlock Text="EVENTO ATUAL" Style="{StaticResource SectionLabel}"/>
                 <ComboBox x:Name="EventSelector" SelectionChanged="EventSelector_SelectionChanged"/>
+                <TextBlock x:Name="OfflineStatusText" FontSize="12" Margin="2,8,0,0" TextWrapping="Wrap"
+                           Foreground="{StaticResource MutedTextBrush}"/>
             </StackPanel>
         </Border>
 
@@ -335,13 +325,22 @@
                     <Grid DockPanel.Dock="Bottom" Margin="0,12,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="10"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Button Grid.Column="0" x:Name="SendToDisplayButton" Content="Enviar para tela 2 →"
                                 Height="46" Style="{StaticResource ModernButton}" Background="{StaticResource SuccessBrush}"
                                 IsEnabled="False" Click="SendToDisplayButton_Click"/>
-                        <Button Grid.Column="2" x:Name="MuteButton" Content="🔊 Mutar" Height="46" Width="140"
+                        <!-- Only for folders: how long each photo stays on the panel (videos play to the end). -->
+                        <StackPanel Grid.Column="1" x:Name="SlideDurationPanel" Orientation="Horizontal" Margin="10,0,0,0"
+                                    Visibility="Collapsed" VerticalAlignment="Center">
+                            <TextBlock Text="Cada foto:" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="12"
+                                       Foreground="{StaticResource MutedTextBrush}"/>
+                            <ComboBox x:Name="SlideDurationSelector" Width="92" Padding="10,8" FontSize="13"
+                                      SelectionChanged="SlideDurationSelector_SelectionChanged"/>
+                        </StackPanel>
+                        <Button Grid.Column="3" x:Name="MuteButton" Content="🔊 Mutar" Height="46" Width="140"
                                 Style="{StaticResource GhostButton}" Click="MuteButton_Click"/>
                     </Grid>
 

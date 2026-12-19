@@ -9,16 +9,26 @@ namespace LedController.Services;
 /// Periodically pulls GET /devices/sync and keeps the local media cache up to date.
 /// Playback (see ControlWindow/DisplayWindow) only ever reads from the local cache,
 /// never the network — this is what makes the show run offline once synced.
+///
+/// Every upcoming (confirmed / in progress) event of this venue is downloaded, not only the
+/// one selected on screen, nearest event first — so by the time a show starts its media is
+/// already on disk even if the internet drops during the event.
 /// </summary>
 public class MediaSyncService : IDisposable
 {
     private readonly ApiClient _api;
     private readonly string _deviceAuth;
     private readonly Timer _timer;
-    private Dictionary<string, string> _manifest; // assetId -> checksum already on disk
+    private readonly object _manifestLock = new();
+    // A big video can take longer than the 2-minute tick: without this gate a second sync
+    // would start downloading the same file into the same path at the same time.
+    private readonly SemaphoreSlim _syncGate = new(1, 1);
+    private Dictionary<string, string> _manifest; // assetId -> checksum fully downloaded
 
     public event Action<SyncResponse>? Synced;
     public event Action<Exception>? SyncFailed;
+    /// <summary>Human-readable download progress ("Baixando 3 de 12: foto.jpg"), or null when idle.</summary>
+    public event Action<string?>? Progress;
 
     public MediaSyncService(ApiClient api, string deviceAuth, TimeSpan interval)
     {
@@ -30,9 +40,14 @@ public class MediaSyncService : IDisposable
 
     public async Task SafeSyncOnce()
     {
+        if (!await _syncGate.WaitAsync(0)) return; // a sync is already running
         try
         {
             var result = await _api.SyncAsync(_deviceAuth);
+            // Show the event list right away (with "not downloaded yet" markers), then again
+            // once downloads finish, so the operator isn't staring at an empty screen while a
+            // large video downloads.
+            Synced?.Invoke(result);
             await ReconcileAsync(result);
             await _api.HeartbeatAsync(_deviceAuth);
             Synced?.Invoke(result);
@@ -43,41 +58,61 @@ public class MediaSyncService : IDisposable
             // downloaded on a previous successful sync keeps working.
             SyncFailed?.Invoke(ex);
         }
+        finally
+        {
+            Progress?.Invoke(null);
+            _syncGate.Release();
+        }
     }
 
     private async Task ReconcileAsync(SyncResponse result)
     {
         var neededIds = new HashSet<string>();
-        foreach (var ev in result.Events)
+        var toDownload = new List<MediaAssetDto>();
+        foreach (var ev in result.Events.OrderBy(e => e.StartAt ?? DateTime.MaxValue))
         {
             foreach (var asset in ev.MediaAssets)
             {
-                neededIds.Add(asset.Id);
-                if (_manifest.TryGetValue(asset.Id, out var cachedChecksum) && cachedChecksum == asset.Checksum)
-                    continue; // already have the current version
+                if (!neededIds.Add(asset.Id)) continue;
+                if (!IsCached(asset)) toDownload.Add(asset);
+            }
+        }
 
-                try
-                {
-                    var download = await _api.GetMediaDownloadUrlAsync(_deviceAuth, asset.Id);
-                    var destPath = GetCachedPath(asset);
-                    await _api.DownloadToFileAsync(download.DownloadUrl, destPath);
-                    _manifest[asset.Id] = asset.Checksum;
-                }
-                catch
-                {
-                    // Leave this asset out of the manifest — it'll be retried on the next
-                    // sync tick instead of silently marking a failed download as cached.
-                }
+        for (var i = 0; i < toDownload.Count; i++)
+        {
+            var asset = toDownload[i];
+            Progress?.Invoke($"Baixando {i + 1} de {toDownload.Count}: {asset.Name}");
+            var destPath = GetCachedPath(asset);
+            var partPath = destPath + ".part";
+            try
+            {
+                var download = await _api.GetMediaDownloadUrlAsync(_deviceAuth, asset.Id);
+                // Download to a temporary file and only move it into place when complete: a
+                // connection drop mid-download must never leave a truncated file under the
+                // final name (it would be treated as playable and show a broken/black panel).
+                await _api.DownloadToFileAsync(download.DownloadUrl, partPath);
+                File.Move(partPath, destPath, overwrite: true);
+                lock (_manifestLock) _manifest[asset.Id] = asset.Checksum;
+                SaveManifest();
+            }
+            catch
+            {
+                // Left out of the manifest — retried on the next sync tick. (Also covers the
+                // file being in use because it's playing right now on the panel.)
+                TryDelete(partPath);
             }
         }
 
         // Clean up cached files for assets no longer referenced by any upcoming event.
         // Match by id prefix since the cached filename carries a mime-derived extension.
-        foreach (var staleId in _manifest.Keys.Except(neededIds).ToList())
+        List<string> stale;
+        lock (_manifestLock) stale = _manifest.Keys.Except(neededIds).ToList();
+        foreach (var staleId in stale)
         {
+            var allGone = true;
             foreach (var file in Directory.GetFiles(DeviceConfigStore.MediaCacheDir, staleId + ".*"))
-                File.Delete(file);
-            _manifest.Remove(staleId);
+                allGone &= TryDelete(file); // may be locked if it's on screen — retried next tick
+            if (allGone) lock (_manifestLock) _manifest.Remove(staleId);
         }
 
         SaveManifest();
@@ -89,7 +124,28 @@ public class MediaSyncService : IDisposable
     public string GetCachedPath(MediaAssetDto asset) =>
         Path.Combine(DeviceConfigStore.MediaCacheDir, asset.Id + ExtensionForMimeType(asset.MimeType));
 
-    public bool IsCached(MediaAssetDto asset) => File.Exists(GetCachedPath(asset));
+    /// <summary>True only for a complete download of the asset's current version.</summary>
+    public bool IsCached(MediaAssetDto asset)
+    {
+        lock (_manifestLock)
+        {
+            if (!_manifest.TryGetValue(asset.Id, out var checksum) || checksum != asset.Checksum) return false;
+        }
+        return File.Exists(GetCachedPath(asset));
+    }
+
+    private static bool TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static string ExtensionForMimeType(string mimeType) => mimeType switch
     {
@@ -99,6 +155,8 @@ public class MediaSyncService : IDisposable
         "image/jpeg" => ".jpg",
         "image/png" => ".png",
         "image/gif" => ".gif",
+        "image/webp" => ".webp",
+        "image/bmp" => ".bmp",
         "audio/mpeg" => ".mp3",
         "audio/wav" => ".wav",
         _ => "",
@@ -120,8 +178,16 @@ public class MediaSyncService : IDisposable
 
     private void SaveManifest()
     {
-        File.WriteAllText(DeviceConfigStore.ManifestPath, JsonSerializer.Serialize(_manifest));
+        string json;
+        lock (_manifestLock) json = JsonSerializer.Serialize(_manifest);
+        var tmp = DeviceConfigStore.ManifestPath + ".tmp";
+        File.WriteAllText(tmp, json);
+        File.Move(tmp, DeviceConfigStore.ManifestPath, overwrite: true);
     }
 
-    public void Dispose() => _timer.Dispose();
+    public void Dispose()
+    {
+        _timer.Dispose();
+        _syncGate.Dispose();
+    }
 }

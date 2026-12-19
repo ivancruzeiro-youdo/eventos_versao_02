@@ -8,8 +8,9 @@ import {
   FileImage, FileVideo, User, ChevronDown, ChevronRight, X,
   Utensils, Circle, LayoutGrid, Lock, MonitorPlay, Video, Music,
   Image as ImageIcon, Pencil, Check, ZoomIn, ZoomOut, Wine, MapPin, PartyPopper, HardHat,
-  ShieldCheck, ArrowRight, ArrowLeft,
+  ShieldCheck, ArrowRight, ArrowLeft, FolderUp, Folder, Repeat,
 } from 'lucide-react';
+import { planUpload, uploadPlan, uploadSummary, folderNameOf, groupByFolder } from '@/lib/media-upload';
 import { ELEMENT_ICONS } from '@/components/layout-element-icons';
 import { sumLayoutStock } from '@/lib/layout-stock';
 
@@ -234,6 +235,7 @@ interface ClientMediaAsset {
   mediaType: 'video' | 'image' | 'audio';
   sizeBytes: number;
   comment: string | null;
+  folder?: string | null;
 }
 
 const MEDIA_MAX_SIZE_BYTES: Record<'video' | 'image' | 'audio', number> = {
@@ -241,14 +243,6 @@ const MEDIA_MAX_SIZE_BYTES: Record<'video' | 'image' | 'audio', number> = {
   image: 50 * 1024 * 1024,
   audio: 500 * 1024 * 1024,
 };
-
-function mediaTypeFromMime(mimeType: string): 'video' | 'image' | 'audio' | null {
-  if (mimeType === 'image/svg+xml') return null;
-  if (mimeType.startsWith('video/')) return 'video';
-  if (mimeType.startsWith('image/')) return 'image';
-  if (mimeType.startsWith('audio/')) return 'audio';
-  return null;
-}
 
 function mediaIcon(type: string) {
   if (type === 'video') return <Video size={16} className="text-blue-500 shrink-0" />;
@@ -264,6 +258,7 @@ function MediaTab({ token, jwt }: { token: string; jwt: string }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editComment, setEditComment] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -280,53 +275,45 @@ function MediaTab({ token, jwt }: { token: string; jwt: string }) {
 
   useEffect(() => { load(); }, [load]);
 
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const detected = mediaTypeFromMime(file.type);
-    if (!detected) {
-      alert('Formato não suportado — envie vídeo, imagem ou áudio.');
-      if (fileInputRef.current) fileInputRef.current.value = '';
+  async function handleFiles(e: React.ChangeEvent<HTMLInputElement>, isFolder: boolean) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (!files.length) return;
+    const plan = planUpload(files, MEDIA_MAX_SIZE_BYTES, { folder: isFolder });
+    if (!plan.ok.length) {
+      alert(isFolder ? 'Nenhuma foto ou vídeo encontrado nesta pasta.' : 'Formato não suportado ou arquivo muito grande.');
       return;
     }
-    if (file.size > MEDIA_MAX_SIZE_BYTES[detected]) {
-      alert(`Arquivo muito grande (limite: ${Math.round(MEDIA_MAX_SIZE_BYTES[detected] / (1024 * 1024))}MB).`);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
+    let folder: string | null = null;
+    if (isFolder) {
+      const name = prompt(`Nome da apresentação (${plan.ok.length} foto(s)/vídeo(s)). No telão elas passam em sequência, em loop.`, folderNameOf(files));
+      if (name === null) return;
+      folder = name.trim() || folderNameOf(files);
     }
-
     setUploading(true);
-    setUploadProgress('Preparando envio...');
     try {
-      const presignRes = await fetch(`/api/v2/client/${token}/media/presign`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-client-auth': jwt },
-        body: JSON.stringify({ filename: file.name, mimeType: file.type, sizeBytes: file.size }),
+      const res = await uploadPlan(plan, folder, {
+        presign: (body) => fetch(`/api/v2/client/${token}/media/presign`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-client-auth': jwt }, body: JSON.stringify(body),
+        }),
+        confirm: (body) => fetch(`/api/v2/client/${token}/media/confirm`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-client-auth': jwt }, body: JSON.stringify(body),
+        }),
+        onProgress: setUploadProgress,
       });
-      if (!presignRes.ok) {
-        const err = await presignRes.json().catch(() => ({}));
-        alert(err.error || 'Erro ao preparar upload.');
-        return;
-      }
-      const { uploadUrl, s3Key, mediaType } = await presignRes.json();
-
-      setUploadProgress('Enviando arquivo...');
-      const putRes = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file });
-      if (!putRes.ok) { alert('Falha ao enviar o arquivo.'); return; }
-
-      setUploadProgress('Confirmando...');
-      await fetch(`/api/v2/client/${token}/media/confirm`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-client-auth': jwt },
-        body: JSON.stringify({ name: file.name, mediaType, mimeType: file.type, sizeBytes: file.size, s3Key }),
-      });
+      const summary = uploadSummary(res, plan.skipped);
+      if (summary) alert(summary);
       await load();
-    } catch {
-      alert('Erro ao enviar o arquivo.');
     } finally {
       setUploading(false);
       setUploadProgress('');
-      if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  }
+
+  async function removeFolder(name: string, count: number) {
+    if (!confirm(`Remover a apresentação "${name}" e as ${count} mídia(s) dela?`)) return;
+    await fetch(`/api/v2/client/${token}/media-folder?name=${encodeURIComponent(name)}`, { method: 'DELETE', headers: { 'x-client-auth': jwt } });
+    load();
   }
 
   function openEdit(asset: ClientMediaAsset) {
@@ -356,14 +343,24 @@ function MediaTab({ token, jwt }: { token: string; jwt: string }) {
       <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
         <p className="text-sm text-blue-900 mb-3">
           Envie fotos, vídeos ou áudios pra tocar no painel de LED do seu evento. Use o comentário pra avisar quando cada um deve ser usado (ex: "usar às 20h").
+          Tem muitas fotos? Envie a <strong>pasta</strong> inteira: elas passam em sequência no telão, em loop.
         </p>
-        <label className={`flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed rounded-lg cursor-pointer text-sm bg-white transition ${
-          uploading ? 'opacity-50 pointer-events-none' : 'hover:border-primary'
-        }`}>
-          <Upload size={16} className="text-gray-400" />
-          <span className="text-gray-500">{uploading ? uploadProgress : 'Enviar vídeo, imagem ou áudio'}</span>
-          <input ref={fileInputRef} type="file" accept="video/*,image/*,audio/*" className="hidden" onChange={handleFileChange} disabled={uploading} />
-        </label>
+        {uploading ? (
+          <div className="px-4 py-3 border-2 border-dashed rounded-lg text-sm bg-white text-gray-500 text-center">{uploadProgress || 'Enviando…'}</div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed rounded-lg cursor-pointer text-sm bg-white transition hover:border-primary">
+              <Upload size={16} className="text-gray-400" />
+              <span className="text-gray-500">Enviar fotos, vídeos ou áudio</span>
+              <input ref={fileInputRef} type="file" multiple accept="video/*,image/*,audio/*" className="hidden" onChange={(e) => handleFiles(e, false)} />
+            </label>
+            <label className="flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed rounded-lg cursor-pointer text-sm bg-white transition hover:border-primary">
+              <FolderUp size={16} className="text-gray-400" />
+              <span className="text-gray-500">Enviar pasta (apresentação em loop)</span>
+              <input type="file" multiple className="hidden" onChange={(e) => handleFiles(e, true)} {...({ webkitdirectory: '', directory: '' } as any)} />
+            </label>
+          </div>
+        )}
       </div>
 
       {assets.length === 0 ? (
@@ -373,7 +370,40 @@ function MediaTab({ token, jwt }: { token: string; jwt: string }) {
         </div>
       ) : (
         <div className="space-y-2">
-          {assets.map(asset => (
+          {groupByFolder(assets).map(row => {
+            if (row.kind === 'folder') {
+              const open = !!openFolders[row.name];
+              const photos = row.assets.filter(a => a.mediaType === 'image').length;
+              const videos = row.assets.filter(a => a.mediaType === 'video').length;
+              return (
+                <div key={`f-${row.name}`} className="bg-white border rounded-xl overflow-hidden">
+                  <div className="p-4 flex items-center gap-3">
+                    <button onClick={() => setOpenFolders(p => ({ ...p, [row.name]: !open }))} className="text-gray-400">
+                      {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    </button>
+                    <Folder size={16} className="text-amber-500 shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <p className="font-medium text-gray-900 truncate text-sm">{row.name}</p>
+                      <p className="text-xs text-gray-400 mt-0.5 flex items-center gap-1"><Repeat size={11} /> Apresentação em loop · {photos} foto(s){videos ? ` · ${videos} vídeo(s)` : ''}</p>
+                    </div>
+                    <button onClick={() => removeFolder(row.name, row.assets.length)} className="p-1.5 text-gray-400 hover:text-red-500 rounded shrink-0"><Trash2 size={14} /></button>
+                  </div>
+                  {open && (
+                    <div className="border-t divide-y">
+                      {row.assets.map(a => (
+                        <div key={a.id} className="px-4 py-2 pl-12 flex items-center gap-3">
+                          {mediaIcon(a.mediaType)}
+                          <p className="text-xs text-gray-700 flex-1 truncate">{a.name}</p>
+                          <button onClick={() => remove(a.id, a.name)} className="p-1 text-gray-400 hover:text-red-500 rounded"><Trash2 size={13} /></button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            const asset = row.asset;
+            return (
             <div key={asset.id} className="bg-white border rounded-xl p-4 flex items-center gap-3">
               {mediaIcon(asset.mediaType)}
               <div className="flex-1 min-w-0">
@@ -402,7 +432,8 @@ function MediaTab({ token, jwt }: { token: string; jwt: string }) {
                 </>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
