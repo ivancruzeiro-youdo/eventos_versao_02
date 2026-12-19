@@ -291,8 +291,9 @@
             <Grid Grid.Column="0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*"/>
-                    <RowDefinition Height="16"/>
-                    <RowDefinition Height="220"/>
+                    <!-- Spotify playlists card hidden for now (2026-12-19) — restore 16 / 220 and the card's Visibility to bring it back. -->
+                    <RowDefinition Height="0"/>
+                    <RowDefinition Height="0"/>
                 </Grid.RowDefinitions>
 
                 <Border Grid.Row="0" Style="{StaticResource CardStyle}">
@@ -304,7 +305,7 @@
                     </DockPanel>
                 </Border>
 
-                <Border Grid.Row="2" Style="{StaticResource CardStyle}">
+                <Border Grid.Row="2" Style="{StaticResource CardStyle}" Visibility="Collapsed">
                     <DockPanel>
                         <TextBlock DockPanel.Dock="Top" Text="PLAYLISTS SPOTIFY DO EVENTO"
                                    Style="{StaticResource SectionLabel}"/>
